@@ -180,6 +180,11 @@ jobs:
         run: |
           vcpkg install zlib:x64-windows bzip2:x64-windows zstd:x64-windows xxhash:x64-windows lz4:x64-windows pcre2:x64-windows libpng:x64-windows libjpeg-turbo:x64-windows
           vcpkg integrate install
+          rem zlib >= 1.4 ships different import-lib names; normalize to what UppBootstrap hardcodes
+          if not exist "C:\vcpkg\installed\x64-windows\lib\z.lib" if exist "C:\vcpkg\installed\x64-windows\lib\libz.lib" copy /y "C:\vcpkg\installed\x64-windows\lib\libz.lib" "C:\vcpkg\installed\x64-windows\lib\z.lib"
+          if not exist "C:\vcpkg\installed\x64-windows\lib\z.lib" if exist "C:\vcpkg\installed\x64-windows\lib\zlib.lib" copy /y "C:\vcpkg\installed\x64-windows\lib\zlib.lib" "C:\vcpkg\installed\x64-windows\lib\z.lib"
+          if not exist "C:\vcpkg\installed\x64-windows\debug\lib\zd.lib" if exist "C:\vcpkg\installed\x64-windows\debug\lib\libzd.lib" copy /y "C:\vcpkg\installed\x64-windows\debug\lib\libzd.lib" "C:\vcpkg\installed\x64-windows\debug\lib\zd.lib"
+          if not exist "C:\vcpkg\installed\x64-windows\debug\lib\zd.lib" if exist "C:\vcpkg\installed\x64-windows\debug\lib\zlibd.lib" copy /y "C:\vcpkg\installed\x64-windows\debug\lib\zlibd.lib" "C:\vcpkg\installed\x64-windows\debug\lib\zd.lib"
           copy /y "C:\vcpkg\installed\x64-windows\lib\z.lib" "C:\vcpkg\installed\x64-windows\lib\zs.lib"
           if exist "C:\vcpkg\installed\x64-windows\debug\lib\zd.lib" (
             copy /y "C:\vcpkg\installed\x64-windows\debug\lib\zd.lib" "C:\vcpkg\installed\x64-windows\debug\lib\zs.lib"
