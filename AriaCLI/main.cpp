@@ -77,13 +77,18 @@ struct ScriptCommand : Command {
 
 		try {
 			PyVM vm;
-			auto& globals = vm.GetGlobals();
-			
-			globals.GetAdd(PyValue("wait_time")) = PyValue::Function("wait_time", builtin_wait_time);
-			globals.GetAdd(PyValue("_exit")) = PyValue::Function("_exit", builtin_exit);
-			globals.GetAdd(PyValue("exit")) = PyValue::Function("exit", builtin_exit);
-			
-			globals.GetAdd(PyValue("log")) = PyValue::Function("log", [](const Vector<PyValue>& args, void*) {
+			//GetGlobals() hands back a copy; the reference form is required so the
+			//bindings below land in the VM's own globals dict. Globals is a dict-style
+			//PyValue, populated via SetItem (there is no GetAdd on PyValue).
+			PyValue& globals = vm.GetGlobalsRW();
+			if (globals.IsNone())
+				globals = PyValue::Dict();
+
+			globals.SetItem(PyValue("wait_time"), PyValue::Function("wait_time", builtin_wait_time));
+			globals.SetItem(PyValue("_exit"), PyValue::Function("_exit", builtin_exit));
+			globals.SetItem(PyValue("exit"), PyValue::Function("exit", builtin_exit));
+
+			globals.SetItem(PyValue("log"), PyValue::Function("log", [](const Vector<PyValue>& args, void*) {
 				for(int i = 0; i < args.GetCount(); i++) {
 					if(i) Cout() << " ";
 					Cout() << args[i].ToString();
@@ -91,31 +96,31 @@ struct ScriptCommand : Command {
 				Cout() << "\n";
 				Cout().Flush();
 				return PyValue::None();
-			});
+			}));
 
-			globals.GetAdd(PyValue("cli")) = PyValue::Function("cli", [](const Vector<PyValue>& args, void*) {
+			globals.SetItem(PyValue("cli"), PyValue::Function("cli", [](const Vector<PyValue>& args, void*) {
 				if(args.GetCount() >= 1) ExecuteCommand(args[0].ToString());
 				return PyValue::None();
-			});
+			}));
 
-			static AriaNavigator sNav; 
-			globals.GetAdd(PyValue("navigate")) = PyValue::Function("navigate", [](const Vector<PyValue>& args, void*) {
+			static AriaNavigator sNav;
+			globals.SetItem(PyValue("navigate"), PyValue::Function("navigate", [](const Vector<PyValue>& args, void*) {
 				if(args.GetCount() >= 1) {
 					EnsureSession(sNav);
 					sNav.Navigate(args[0].ToString());
 				}
 				return PyValue::None();
-			});
-			globals.GetAdd(PyValue("eval")) = PyValue::Function("eval", [](const Vector<PyValue>& args, void*) {
+			}));
+			globals.SetItem(PyValue("eval"), PyValue::Function("eval", [](const Vector<PyValue>& args, void*) {
 				if(args.GetCount() >= 1) {
 					EnsureSession(sNav);
 					return PyValue::FromValue(sNav.Eval(args[0].ToString()));
 				}
 				return PyValue::None();
-			});
-			
-			globals.GetAdd(PyValue("find")) = PyValue::Function("find", [](const Vector<PyValue>&, void*) { return PyValue::None(); });
-			globals.GetAdd(PyValue("dump_ui")) = PyValue::Function("dump_ui", [](const Vector<PyValue>&, void*) { return PyValue(""); });
+			}));
+
+			globals.SetItem(PyValue("find"), PyValue::Function("find", [](const Vector<PyValue>&, void*) { return PyValue::None(); }));
+			globals.SetItem(PyValue("dump_ui"), PyValue::Function("dump_ui", [](const Vector<PyValue>&, void*) { return PyValue(""); }));
 
 			Tokenizer tokenizer;
 			tokenizer.SkipPythonComments(true);
