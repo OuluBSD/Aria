@@ -179,6 +179,7 @@ void AriaNavigator::EnsureDriverRunning(const String& browser_name, bool existin
 	// Detach deterministically: PowerShell Start-Process handles the quoting
 	// and returns immediately; stdout/stderr go to separate redirect files.
 	String err_log_file = GetHomeDirFile(".aria/" + exe + ".err.log");
+	RealizeDirectory(GetHomeDirFile(".aria"));
 	String ps_script =
 		"Start-Process -FilePath '" + path + "'"
 		" -ArgumentList '--host','127.0.0.1','--port','" + AsString(port) + "'"
