@@ -6,6 +6,37 @@ NAMESPACE_UPP
 namespace detail {
 
 String GetFirefoxInstallationPath() {
+#ifdef PLATFORM_WIN32
+	// Standard install locations first; 'where'-style PATH lookup last so
+	// choco/scoop-style layouts still resolve.
+	String prog_files = GetEnv("ProgramFiles");
+	String prog_files_x86 = GetEnv("ProgramFiles(x86)");
+	String local_appdata = GetEnv("LOCALAPPDATA");
+	Vector<String> candidates;
+	if (!prog_files.IsEmpty())
+		candidates.Add(AppendFileName(prog_files, "Mozilla Firefox"));
+	if (!prog_files_x86.IsEmpty())
+		candidates.Add(AppendFileName(prog_files_x86, "Mozilla Firefox"));
+	if (!local_appdata.IsEmpty()) {
+		candidates.Add(AppendFileName(local_appdata, "Mozilla Firefox"));
+		candidates.Add(AppendFileName(local_appdata, "Programs\\Mozilla Firefox"));
+	}
+	for (const String& dir : candidates) {
+		RLOG("WebDriver: Checking path: " << dir);
+		if (FileExists(AppendFileName(dir, "firefox.exe")) &&
+		    FileExists(AppendFileName(dir, "application.ini"))) {
+			RLOG("WebDriver: Found Firefox at: " << dir);
+			return dir;
+		}
+	}
+	String on_path = GetFileOnPath("firefox.exe", GetEnv("PATH"));
+	if (!on_path.IsEmpty()) {
+		String dir = GetFileFolder(on_path);
+		RLOG("WebDriver: Checking dir of binary: " << dir);
+		if (FileExists(AppendFileName(dir, "application.ini")))
+			return dir;
+	}
+#endif
 #ifdef PLATFORM_POSIX
 	static const char* paths[] = {
 		"/usr/lib/firefox",
@@ -138,8 +169,43 @@ static bool IsFirefoxRunningFrom(const String& dir) {
 		if (PathIsEqual(ResolveSymLinkedDir(GetFileFolder(exe)), target)) return true;
 	}
 #endif
+#ifdef PLATFORM_WIN32
+	// tasklist hides paths; PowerShell's Get-Process exposes them for same-user processes.
+	String target = ResolveSymLinkedDir(dir);
+	String out = Sys("powershell", {"-NoProfile", "-Command",
+		"(Get-Process firefox,firefox-bin -ErrorAction SilentlyContinue).Path"});
+	Vector<String> lines = Split(out, '\n');
+	for (const String& raw : lines) {
+		String exe = TrimBoth(raw);
+		if (exe.IsEmpty() || exe.Find(".exe") < 0) continue;
+		if (PathIsEqual(ResolveSymLinkedDir(GetFileFolder(exe)), target)) return true;
+	}
+#endif
 	return false;
 }
+
+#ifdef PLATFORM_WIN32
+//Recursive tree copy with file APIs only (no shell-assumption commands).
+static bool CopyTreeWin(const String& src, const String& dst) {
+	if (!RealizeDirectory(dst))
+		return false;
+	FindFile ff(AppendFileName(src, "*"));
+	for (; ff; ff.Next()) {
+		String name = ff.GetName();
+		if (name == "." || name == "..")
+			continue;
+		String s = AppendFileName(src, name);
+		String d = AppendFileName(dst, name);
+		if (ff.IsDir()) {
+			if (!CopyTreeWin(s, d))
+				return false;
+		}
+		else if (!FileCopy(~s, ~d))
+			return false;
+	}
+	return true;
+}
+#endif
 
 //Copies 'src' into 'dst' so that the result contains exactly the files of 'src'.
 //Builds into a sibling directory and swaps it in, keeping the previous tree until
@@ -149,6 +215,15 @@ static bool SyncFirefoxTree(const String& src, const String& dst) {
 	String prev = dst + ".prev";
 	DeleteFolderDeep(tmp);
 	DeleteFolderDeep(prev);
+
+#ifdef PLATFORM_WIN32
+	RLOG("WebDriver: Copying tree " << src << " -> " << tmp);
+	if (!CopyTreeWin(src, tmp)) {
+		RLOG("WebDriver: Copy failed, aborting undetected Firefox sync");
+		DeleteFolderDeep(tmp);
+		return false;
+	}
+#else
 	if (!RealizeDirectory(tmp)) {
 		RLOG("WebDriver: Could not create staging directory " << tmp);
 		return false;
@@ -161,15 +236,41 @@ static bool SyncFirefoxTree(const String& src, const String& dst) {
 		DeleteFolderDeep(tmp);
 		return false;
 	}
+#endif
+
 	bool had_dst = DirectoryExists(dst);
 	if (had_dst) {
+#ifdef PLATFORM_WIN32
+		RLOG("WebDriver: Moving old tree aside: " << dst << " -> " << prev);
+		if (!FileMove(~dst, ~prev)) {
+			RLOG("WebDriver: Could not move the old tree aside, aborting undetected Firefox sync");
+			DeleteFolderDeep(tmp);
+			return false;
+		}
+#else
 		String aside_cmd = "mv '" + dst + "' '" + prev + "'";
+		RLOG("WebDriver: Executing " << aside_cmd);
 		if (system(~aside_cmd) != 0) {
 			RLOG("WebDriver: Could not move the old tree aside, aborting undetected Firefox sync");
 			DeleteFolderDeep(tmp);
 			return false;
 		}
+#endif
 	}
+
+#ifdef PLATFORM_WIN32
+	RLOG("WebDriver: Swapping in new tree: " << tmp << " -> " << dst);
+	if (!FileMove(~tmp, ~dst)) {
+		RLOG("WebDriver: Swap failed, aborting undetected Firefox sync");
+		if (had_dst) {
+			if (!FileMove(~prev, ~dst))
+				RLOG("WebDriver: Error: could not restore the previous tree at " << dst);
+			else
+				DeleteFolderDeep(prev);
+		}
+		return false;
+	}
+#else
 	String mv_cmd = "mv '" + tmp + "' '" + dst + "'";
 	RLOG("WebDriver: Executing " << mv_cmd);
 	if (system(~mv_cmd) != 0) {
@@ -181,6 +282,7 @@ static bool SyncFirefoxTree(const String& src, const String& dst) {
 			DeleteFolderDeep(prev);
 		return false;
 	}
+#endif
 	DeleteFolderDeep(prev);
 	return true;
 }

@@ -241,21 +241,31 @@ struct NavigatorCommand : Command {
 	Vector<String> GetAliases() const override { return {"nav"}; }
 	String GetDescription() const override { return "Direct navigator control"; }
 	void ShowHelp() const override {
-		Cout() << "usage: AriaCLI nav <url> [eval <js>]\n";
+		Cout() << "usage: AriaCLI nav [--headed] <url> [eval <js>]\n"
+		       << "  --headed   open a visible browser window instead of headless\n";
 	}
 	void Execute(const Vector<String>& args) override {
-		if (args.GetCount() < 1) { ShowHelp(); return; }
-		
+		bool headed = false;
+		Vector<String> pos;
+		for(const String& a : args) {
+			if (a == "--headed") headed = true;
+			else pos.Add(a);
+		}
+		if (pos.GetCount() < 1) { ShowHelp(); return; }
+
 		try {
 			AriaNavigator nav;
-			EnsureSession(nav);
-			Cout() << "Navigated to " << args[0] << ". Waiting for load...\n";
-			nav.Navigate(args[0]);
+			if (!nav.ConnectToSession()) {
+				Cout() << "Starting new browser session...\n";
+				nav.StartSession("firefox", !headed);
+			}
+			Cout() << "Navigated to " << pos[0] << ". Waiting for load...\n";
+			nav.Navigate(pos[0]);
 			Sleep(5000);
-			
-			if (args.GetCount() >= 3 && args[1] == "eval") {
-				Cout() << "Evaluating: " << args[2] << "\n";
-				Value res = nav.Eval(args[2]);
+
+			if (pos.GetCount() >= 3 && pos[1] == "eval") {
+				Cout() << "Evaluating: " << pos[2] << "\n";
+				Value res = nav.Eval(pos[2]);
 				Cout() << "Result: " << AsString(res) << "\n";
 			}
 		} catch (const Exc& e) {

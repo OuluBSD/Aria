@@ -74,10 +74,26 @@ String AriaNavigator::FindDriverExecutable(const String& exe) const {
 bool AriaNavigator::ProvisionGeckoDriver() {
 	String dir = GetHomeDirFile(".aria/bin");
 	RealizeDirectory(dir);
+#ifdef PLATFORM_WIN32
+	String exe_path = AppendFileName(dir, "geckodriver.exe");
+#else
 	String exe_path = AppendFileName(dir, "geckodriver");
+#endif
 	if (FileExists(exe_path))
 		return true;
 
+#ifdef PLATFORM_WIN32
+	// PowerShell one-shot: resolve the newest win64 zip asset, download, unpack.
+	String zip_path = AppendFileName(dir, "geckodriver.zip");
+	String ps_script =
+		"$ProgressPreference='SilentlyContinue';"
+		"$r = Invoke-RestMethod 'https://api.github.com/repos/mozilla/geckodriver/releases/latest';"
+		"$a = $r.assets | Where-Object { $_.name -match 'win64.*\\.zip$' } | Select-Object -First 1;"
+		"Invoke-WebRequest $a.browser_download_url -OutFile '" + zip_path + "';"
+		"Expand-Archive -Force '" + zip_path + "' '" + dir + "';"
+		"Remove-Item '" + zip_path + "'";
+	Sys("powershell", {"-NoProfile", "-Command", ps_script});
+#else
 	String arch = TrimBoth(Sys("sh", {"-c", "uname -m"}));
 	String platform = arch == "aarch64" ? "linux-aarch64" : "linux64";
 	String tmp = AppendFileName(dir, "geckodriver.tar.gz");
@@ -91,6 +107,7 @@ bool AriaNavigator::ProvisionGeckoDriver() {
 		"chmod +x \"" + exe_path + "\"\n"
 		"rm -f \"" + tmp + "\"\n";
 	Sys("sh", {"-c", script});
+#endif
 
 	if (!FileExists(exe_path)) {
 		GetAriaLogger("navigator").Error("Failed to download geckodriver into " + dir + ".");
@@ -103,6 +120,9 @@ bool AriaNavigator::ProvisionGeckoDriver() {
 void AriaNavigator::EnsureDriverRunning(const String& browser_name, bool existing_session) {
 	int port = 4444;
 	String exe = browser_name == "firefox" ? "geckodriver" : "chromedriver";
+#ifdef PLATFORM_WIN32
+	exe += ".exe";
+#endif
 
 	try {
 		HttpRequest req("http://127.0.0.1:4444/status");
@@ -116,11 +136,22 @@ void AriaNavigator::EnsureDriverRunning(const String& browser_name, bool existin
 
 	GetAriaLogger("navigator").Info("WebDriver (" + exe + ") not responding or not detected. Starting...");
 
+#ifdef PLATFORM_POSIX
 	if (Sys("pgrep " + exe).GetCount() > 0) {
 		GetAriaLogger("navigator").Warning("Cleaning up unresponsive " + exe);
 		system("killall -9 " + exe + " 2>/dev/null");
 		Sleep(500);
 	}
+#else
+	{
+		String listed = Sys("tasklist", {"/FI", "IMAGENAME eq " + exe, "/NH"});
+		if (listed.Find(exe) >= 0) {
+			GetAriaLogger("navigator").Warning("Cleaning up unresponsive " + exe);
+			system("taskkill /F /IM " + exe + " >NUL 2>&1");
+			Sleep(500);
+		}
+	}
+#endif
 
 	String path = FindDriverExecutable(exe);
 	if (path.IsEmpty() && browser_name == "firefox") {
@@ -142,7 +173,17 @@ void AriaNavigator::EnsureDriverRunning(const String& browser_name, bool existin
 	}
 	
 	String log_file = GetHomeDirFile(".aria/" + exe + ".log");
+#ifdef PLATFORM_POSIX
 	system("nohup " + cmd + " > " + log_file + " 2>&1 &");
+#else
+	// Detach via cmd's start builtin so system() returns immediately; the
+	// nested cmd /c carries the output redirection.
+	String launch;
+	launch << "cmd /c start \"\" /B cmd /c \"\\\"" << path
+	       << "\" --host 127.0.0.1 --port " << AsString(port)
+	       << " >> \\\"" << log_file << "\" 2>&1\"";
+	system(~launch);
+#endif
 	
 	for (int i = 0; i < 20; i++) {
 		Sleep(500);
@@ -168,12 +209,19 @@ void AriaNavigator::StartSession(const String& browser_name, bool headless, bool
 			driver.Clear();
 		}
 	}
-	// Upp::Sys() runs the command directly via execve with no shell, so a pipe
-	// here is passed to ps as a literal argument and ps errors out -> empty
-	// result -> the guard silently never fires. Route the pipe through sh -c.
-	if (browser_name == "firefox" && use_profile &&
-	    !TrimBoth(Sys("sh", {"-c", "ps -eo stat=,comm= | awk '$1 !~ /^Z/ && ($2 == \"firefox\" || $2 == \"firefox-bin\") {print}'"})).IsEmpty())
-		throw SessionError("Close all Firefox instances before starting the Aria Firefox session with user profile.");
+	if (browser_name == "firefox" && use_profile) {
+		bool firefox_running = false;
+#ifdef PLATFORM_POSIX
+		// Upp::Sys() runs the command directly via execve with no shell, so a pipe
+		// here is passed to ps as a literal argument and ps errors out -> empty
+		// result -> the guard silently never fires. Route the pipe through sh -c.
+		firefox_running = !TrimBoth(Sys("sh", {"-c", "ps -eo stat=,comm= | awk '$1 !~ /^Z/ && ($2 == \"firefox\" || $2 == \"firefox-bin\") {print}'"})).IsEmpty();
+#else
+		firefox_running = Sys("tasklist", {"/FI", "IMAGENAME eq firefox.exe", "/NH"}).Find("firefox.exe") >= 0;
+#endif
+		if (firefox_running)
+			throw SessionError("Close all Firefox instances before starting the Aria Firefox session with user profile.");
+	}
 
 	GetAriaLogger("navigator").Info("Starting fresh browser session: " + browser_name + (headless ? " (headless)" : ""));
 	

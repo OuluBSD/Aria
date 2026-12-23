@@ -151,6 +151,12 @@ jobs:
           repository: OuluBSD/UppGeometry
           path: UppGeometry
 
+      - name: Checkout SoftScript (ByteVM)
+        uses: actions/checkout@v4
+        with:
+          repository: OuluBSD/SoftScript
+          path: SoftScript
+
       - name: Checkout Upstream U++ (ultimatepp)
         uses: actions/checkout@v4
         with:
@@ -230,3 +236,18 @@ jobs:
           cd Aria
           uppbuilder.exe tests/AriaCheck -m MSVS22x64 --bazaarcore "%GITHUB_WORKSPACE%\BazaarCore" --uppgeometry "%GITHUB_WORKSPACE%\UppGeometry" -v
           bin\AriaCheck.exe
+
+      - name: Build AriaCLI (MSVC)
+        shell: cmd
+        run: |
+          cd Aria
+          uppbuilder.exe AriaCLI -m MSVS22x64 --bazaarcore "%GITHUB_WORKSPACE%\BazaarCore" --uppgeometry "%GITHUB_WORKSPACE%\UppGeometry" --softscript "%GITHUB_WORKSPACE%\SoftScript" -v
+
+      - name: Upload AriaCLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ariacli-windows
+          path: |
+            Aria/bin/AriaCLI.exe
+            Aria/bin/*.dll
+          if-no-files-found: error
