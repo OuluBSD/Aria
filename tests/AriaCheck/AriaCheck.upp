@@ -1,6 +1,7 @@
 uses
 	Core,
-	WebDriver;
+	WebDriver,
+	Aria;
 
 file
 	main.cpp;

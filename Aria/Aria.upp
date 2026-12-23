@@ -29,6 +29,8 @@ file
 	Forex.h,
 	ForexScraper.h,
 	ForexScraper.cpp,
+	FFCalendarExport.h,
+	FFCalendarExport.cpp,
 	Facebook.h,
 	FacebookScraper.h,
 	FacebookScraper.cpp,

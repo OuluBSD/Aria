@@ -321,6 +321,7 @@ struct ForexCommand : Command {
 		       << "subcommands:\n"
 		       << "  scrape        Run all forex scrapers (FF, Investing, Oanda)\n"
 		       << "  calendar      List economic calendar events\n"
+		       << "  export [dir]  Write calendar events as one CSV per ISO week (default: ./exports)\n"
 		       << "  trades        List recent trades\n"
 		       << "  rates         Show live exchange rates\n\n"
 		       << "options:\n"
@@ -361,6 +362,20 @@ struct ForexCommand : Command {
 				Cout() << "Time:     " << e.time << " [" << e.currency << "]\n";
 				Cout() << "Event:    " << e.name << " (" << e.impact << ")\n";
 				Cout() << "Actual:   " << e.actual << " / Forecast: " << e.forecast << " / Prev: " << e.previous << "\n";
+			}
+		}
+		else if (sub == "export") {
+			scraper.Load();
+			String dir = sub_args.GetCount() > 1 ? sub_args[1] : String("exports");
+			Vector<String> written;
+			String err;
+			if(FFWriteWeeklyCalendarCsv(dir, scraper.GetManager().events, written, err)) {
+				Cout() << "Exported " << written.GetCount() << " weekly CSV file(s) to " << dir << ":\n";
+				for(int i = 0; i < written.GetCount(); i++)
+					Cout() << "  " << written[i] << "\n";
+			}
+			else {
+				Cerr() << "Export failed: " << err << "\n";
 			}
 		}
 		else if (sub == "rates") {

@@ -108,6 +108,7 @@ bool ForexScraper::ScrapeFFCalendar(int days_offset) {
 			String id = m["id"];
 			ForexEvent& e = fm.events.GetAdd(id);
 			e.id = id;
+			e.source = "ForexFactory";
 			e.currency = m["currency"];
 			e.name = m["name"];
 			e.actual = m["actual"];

@@ -30,6 +30,7 @@ NAMESPACE_UPP
 #include "YouTubeScraper.h"
 #include "Forex.h"
 #include "ForexScraper.h"
+#include "FFCalendarExport.h"
 #include "Facebook.h"
 #include "FacebookScraper.h"
 #include "SunoScraper.h"
