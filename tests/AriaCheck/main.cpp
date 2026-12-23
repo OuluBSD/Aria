@@ -64,7 +64,7 @@ CONSOLE_APP_MAIN
 	ev.previous = "256K";
 	ev.actual = "199K";
 	String row = FFEventToCsvRow(ev);
-	ASSERT(row.Begins("2026-12-23T13:30:00Z,High,\"Non-Farm Payrolls, final\",USD,180K,256K,199K,12345,ForexFactory"));
+	ASSERT(row.StartsWith("2026-12-23T13:30:00Z,High,\"Non-Farm Payrolls, final\",USD,180K,256K,199K,12345,ForexFactory"));
 	Cout() << "PASS: CSV row rendering verified\n";
 
 	// Weekly file writer: two events one week apart -> two files.
@@ -77,14 +77,14 @@ CONSOLE_APP_MAIN
 	events.Add(e2.id).Add(e2);
 	Vector<String> written;
 	String err;
-	String tmpdir = AppendFileName(GetWorkFolder(), "ariacheck_ffcal_export");
+	String tmpdir = "ariacheck_ffcal_export";
 	ASSERT(FFWriteWeeklyCalendarCsv(tmpdir, events, written, err));
 	ASSERT(written.GetCount() == 2);
 	ASSERT(FileExists(AppendFileName(tmpdir, "ff_calendar_2026-W52.csv")));
 	ASSERT(FileExists(AppendFileName(tmpdir, "ff_calendar_2026-W53.csv")));
 	String csv = LoadFile(AppendFileName(tmpdir, "ff_calendar_2026-W52.csv"));
-	ASSERT(csv.Begins(FFCsvHeader()));
-	ASSERT(csv.Contains("12345"));
+	ASSERT(csv.StartsWith(FFCsvHeader()));
+	ASSERT(csv.Find("12345") >= 0);
 	Cout() << "PASS: weekly CSV files written and verified\n";
 
 	// Empty input must fail with a reason, not write anything.

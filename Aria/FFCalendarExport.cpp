@@ -30,21 +30,22 @@ String FFCsvHeader() {
 }
 
 String FFEventToCsvRow(const ForexEvent& e) {
-	// Time derives from Date and carries y/m/d/h/m/s directly (UTC here:
-	// scraped event times are stored as UTC epoch offsets).
-	String ts = Format("%04d-%02d-%02dT%02d:%02d:%02dZ",
-		e.time.year, e.time.month, e.time.day, e.time.hour, e.time.minute, e.time.second);
+	// Time derives from Date and carries y/m/d/h/m/s directly. Scraped event
+	// times are stored as UTC epoch offsets, so label them UTC.
 	String src = e.source.IsEmpty() ? String("ForexFactory") : e.source;
-	return Format("%s,%s,%s,%s,%s,%s,%s,%s,%s",
-		FFCsvEscapeField(ts).GetBuffer(),
-		FFCsvEscapeField(e.impact).GetBuffer(),
-		FFCsvEscapeField(e.name).GetBuffer(),
-		FFCsvEscapeField(e.currency).GetBuffer(),
-		FFCsvEscapeField(e.forecast).GetBuffer(),
-		FFCsvEscapeField(e.previous).GetBuffer(),
-		FFCsvEscapeField(e.actual).GetBuffer(),
-		FFCsvEscapeField(e.id).GetBuffer(),
-		FFCsvEscapeField(src).GetBuffer());
+	String row;
+	row << Format("%04d-%02d-%02dT%02d:%02d:%02dZ",
+	              e.time.year, e.time.month, e.time.day,
+	              e.time.hour, e.time.minute, e.time.second)
+	    << "," << FFCsvEscapeField(e.impact)
+	    << "," << FFCsvEscapeField(e.name)
+	    << "," << FFCsvEscapeField(e.currency)
+	    << "," << FFCsvEscapeField(e.forecast)
+	    << "," << FFCsvEscapeField(e.previous)
+	    << "," << FFCsvEscapeField(e.actual)
+	    << "," << FFCsvEscapeField(e.id)
+	    << "," << FFCsvEscapeField(src);
+	return row;
 }
 
 int FFIsoWeekOfYear(Time t, int& iso_year) {
@@ -65,45 +66,52 @@ bool FFWriteWeeklyCalendarCsv(const String& dir,
 		return false;
 	}
 
-	Map<String, Vector<ForexEvent>> by_week;
-	for(int i = 0; i < events.GetCount(); i++) {
-		const ForexEvent& e = events[i];
+	// Flatten and sort by time, then split into per-week buffers on the fly:
+	// rows land time-ordered and files come out in chronological order without
+	// needing an intermediate map.
+	Vector<ForexEvent> all;
+	for(int i = 0; i < events.GetCount(); i++)
+		all.Add(events[i]);
+	for(int i = 1; i < all.GetCount(); i++) {
+		ForexEvent tmp = all[i];
+		int j = i - 1;
+		while(j >= 0 && all[j].time > tmp.time) {
+			all[j + 1] = all[j];
+			j--;
+		}
+		all[j + 1] = tmp;
+	}
+
+	RealizeDirectory(dir);
+
+	String cur_key;
+	String csv;
+	for(int i = 0; i < all.GetCount(); i++) {
 		int iso_year = 0;
-		int wk = FFIsoWeekOfYear(e.time, iso_year);
-		by_week.Add(FFWeekKey(iso_year, wk)).Add(e);
-	}
-
-	CreateDirectory(dir);
-
-	Vector<String> keys;
-	by_week.Keys(keys);
-	Sort(keys);
-
-	for(int k = 0; k < keys.GetCount(); k++) {
-		const String& key = keys[k];
-		Vector<ForexEvent>& rows = by_week(key);
-		// Insertion sort by time; per-week event counts are small.
-		for(int i = 1; i < rows.GetCount(); i++) {
-			ForexEvent tmp = rows[i];
-			int j = i - 1;
-			while(j >= 0 && rows[j].time > tmp.time) {
-				rows[j + 1] = rows[j];
-				j--;
+		int wk = FFIsoWeekOfYear(all[i].time, iso_year);
+		String key = FFWeekKey(iso_year, wk);
+		if(key != cur_key) {
+			if(!cur_key.IsEmpty()) {
+				String path = AppendFileName(dir, "ff_calendar_" + cur_key + ".csv");
+				if(!SaveFile(path, csv)) {
+					err = Format("Failed to write %s", path.ToString());
+					return false;
+				}
+				written.Add(path);
 			}
-			rows[j + 1] = tmp;
+			cur_key = key;
+			csv = FFCsvHeader();
+			csv << "\n";
 		}
-
-		String path = AppendFileName(dir, "ff_calendar_" + key + ".csv");
-		String csv = FFCsvHeader() << Line();
-		for(int i = 0; i < rows.GetCount(); i++)
-			csv << FFEventToCsvRow(rows[i]) << Line();
-
-		if(!SaveFile(path, csv)) {
-			err = Format("Failed to write %s", path.ToString());
-			return false;
-		}
-		written.Add(path);
+		csv << FFEventToCsvRow(all[i]);
+		csv << "\n";
 	}
+	String path = AppendFileName(dir, "ff_calendar_" + cur_key + ".csv");
+	if(!SaveFile(path, csv)) {
+		err = Format("Failed to write %s", path.ToString());
+		return false;
+	}
+	written.Add(path);
 	return true;
 }
 
