@@ -196,7 +196,7 @@ static bool CopyTreeWin(const String& src, const String& dst) {
 			continue;
 		String s = AppendFileName(src, name);
 		String d = AppendFileName(dst, name);
-		if (ff.IsDir()) {
+		if (ff.IsFolder()) {
 			if (!CopyTreeWin(s, d))
 				return false;
 		}

@@ -176,13 +176,16 @@ void AriaNavigator::EnsureDriverRunning(const String& browser_name, bool existin
 #ifdef PLATFORM_POSIX
 	system("nohup " + cmd + " > " + log_file + " 2>&1 &");
 #else
-	// Detach via cmd's start builtin so system() returns immediately; the
-	// nested cmd /c carries the output redirection.
-	String launch;
-	launch << "cmd /c start \"\" /B cmd /c \"\\\"" << path
-	       << "\" --host 127.0.0.1 --port " << AsString(port)
-	       << " >> \\\"" << log_file << "\" 2>&1\"";
-	system(~launch);
+	// Detach deterministically: PowerShell Start-Process handles the quoting
+	// and returns immediately; stdout/stderr go to separate redirect files.
+	String err_log_file = GetHomeDirFile(".aria/" + exe + ".err.log");
+	String ps_script =
+		"Start-Process -FilePath '" + path + "'"
+		" -ArgumentList '--host','127.0.0.1','--port','" + AsString(port) + "'"
+		" -RedirectStandardOutput '" + log_file + "'"
+		" -RedirectStandardError '" + err_log_file + "'"
+		" -WindowStyle Hidden";
+	Sys("powershell", {"-NoProfile", "-Command", ps_script});
 #endif
 	
 	for (int i = 0; i < 20; i++) {
