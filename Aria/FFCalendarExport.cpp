@@ -3,25 +3,21 @@
 NAMESPACE_UPP
 
 // CSV field escaping per RFC 4180: wrap in quotes when the field contains a
-// comma, quote, CR or LF; embedded quotes are doubled.
+// comma, quote, CR or LF; embedded quotes are doubled. Uses only Find /
+// Replace / Cat-level APIs (no manual char scanning).
+static bool FFCsvHasSpecial(const String& s) {
+	return s.Find(",") >= 0 || s.Find("\"") >= 0 ||
+	       s.Find("\r") >= 0 || s.Find("\n") >= 0;
+}
+
 String FFCsvEscapeField(const String& s) {
-	bool needs_quote = false;
-	for(int i = 0; i < s.GetCount(); i++) {
-		char c = s[i];
-		if(c == ',' || c == '"' || c == '\r' || c == '\n') {
-			needs_quote = true;
-			break;
-		}
-	}
-	if(!needs_quote)
+	if(!FFCsvHasSpecial(s))
 		return s;
+	String t = s;
+	t.Replace("\"", "\"\"");
 	String out = "\"";
-	for(int i = 0; i < s.GetCount(); i++) {
-		if(s[i] == '"')
-			out << '"';
-		out << s[i];
-	}
-	out << '"';
+	out << t;
+	out << "\"";
 	return out;
 }
 

@@ -47,10 +47,16 @@ CONSOLE_APP_MAIN
 	ASSERT(FFIsoWeekOfYear(Time(2027, 1, 1), y) == 53 && y == 2026);
 	Cout() << "PASS: ISO week/year boundaries verified\n";
 
-	// CSV escaping per RFC 4180.
-	ASSERT(FFCsvEscapeField("plain") == "plain");
-	ASSERT(FFCsvEscapeField("a,b") == "\"a,b\"");
-	ASSERT(FFCsvEscapeField("say \"hi\"") == "\"say \"\"hi\"\"\"");
+	// CSV escaping per RFC 4180. Stderr dumps survive the assert trap even
+	// when stdout is block-buffered in CI pipes.
+	String esc_plain = FFCsvEscapeField("plain");
+	String esc_comma = FFCsvEscapeField("a,b");
+	String esc_quote = FFCsvEscapeField("say \"hi\"");
+	fprintf(stderr, "DBG esc: [%s] [%s] [%s]\n",
+	        (const char *)esc_plain, (const char *)esc_comma, (const char *)esc_quote);
+	ASSERT(esc_plain == "plain");
+	ASSERT(esc_comma == "\"a,b\"");
+	ASSERT(esc_quote == "\"say \"\"hi\"\"\"");
 	Cout() << "PASS: CSV field escaping verified\n";
 
 	// Row rendering: timestamp ISO-8601 UTC, columns in CalEvent order.
@@ -64,6 +70,7 @@ CONSOLE_APP_MAIN
 	ev.previous = "256K";
 	ev.actual = "199K";
 	String row = FFEventToCsvRow(ev);
+	fprintf(stderr, "DBG row: [%s]\n", (const char *)row);
 	ASSERT(row.StartsWith("2026-12-23T13:30:00Z,High,\"Non-Farm Payrolls, final\",USD,180K,256K,199K,12345,ForexFactory"));
 	Cout() << "PASS: CSV row rendering verified\n";
 
@@ -78,11 +85,15 @@ CONSOLE_APP_MAIN
 	Vector<String> written;
 	String err;
 	String tmpdir = "ariacheck_ffcal_export";
-	ASSERT(FFWriteWeeklyCalendarCsv(tmpdir, events, written, err));
+	bool wok = FFWriteWeeklyCalendarCsv(tmpdir, events, written, err);
+	fprintf(stderr, "DBG export: ok=%d files=%d err=[%s]\n",
+	        wok ? 1 : 0, written.GetCount(), (const char *)err);
+	ASSERT(wok);
 	ASSERT(written.GetCount() == 2);
 	ASSERT(FileExists(AppendFileName(tmpdir, "ff_calendar_2026-W52.csv")));
 	ASSERT(FileExists(AppendFileName(tmpdir, "ff_calendar_2026-W53.csv")));
 	String csv = LoadFile(AppendFileName(tmpdir, "ff_calendar_2026-W52.csv"));
+	fprintf(stderr, "DBG W52 file len=%d\n", csv.GetCount());
 	ASSERT(csv.StartsWith(FFCsvHeader()));
 	ASSERT(csv.Find("12345") >= 0);
 	Cout() << "PASS: weekly CSV files written and verified\n";
