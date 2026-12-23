@@ -73,8 +73,8 @@ CONSOLE_APP_MAIN
 	ForexEvent e2 = ev;
 	e2.id = "12346";
 	e2.time = Time(2026, 12, 30, 13, 30, 0); // 2026-W53
-	events.Add(e1.id).Add(e1);
-	events.Add(e2.id).Add(e2);
+	events.Add(e1.id, e1);
+	events.Add(e2.id, e2);
 	Vector<String> written;
 	String err;
 	String tmpdir = "ariacheck_ffcal_export";
