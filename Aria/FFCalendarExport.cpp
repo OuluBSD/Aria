@@ -28,11 +28,15 @@ String FFCsvHeader() {
 String FFEventToCsvRow(const ForexEvent& e) {
 	// Time derives from Date and carries y/m/d/h/m/s directly. Scraped event
 	// times are stored as UTC epoch offsets, so label them UTC.
+	// NOTE: the forked Format() mis-parses a conversion immediately followed
+	// by an alphabetic literal ("%02dT" -> "<N/A 'dT'>"), so the date and time
+	// groups are formatted separately and joined with plain literals.
 	String src = e.source.IsEmpty() ? String("ForexFactory") : e.source;
 	String row;
-	row << Format("%04d-%02d-%02dT%02d:%02d:%02dZ",
-	              e.time.year, e.time.month, e.time.day,
-	              e.time.hour, e.time.minute, e.time.second)
+	row << Format("%04d-%02d-%02d", e.time.year, e.time.month, e.time.day)
+	    << "T"
+	    << Format("%02d:%02d:%02d", e.time.hour, e.time.minute, e.time.second)
+	    << "Z"
 	    << "," << FFCsvEscapeField(e.impact)
 	    << "," << FFCsvEscapeField(e.name)
 	    << "," << FFCsvEscapeField(e.currency)
@@ -51,7 +55,12 @@ int FFIsoWeekOfYear(Time t, int& iso_year) {
 }
 
 String FFWeekKey(int iso_year, int iso_week) {
-	return Format("%d-W%02d", iso_year, iso_week);
+	// Same Format() adjacency caveat as FFEventToCsvRow: keep 'W' out of the
+	// conversion-adjacent position by concatenating instead.
+	String key = Format("%d", iso_year);
+	key << "-W";
+	key << Format("%02d", iso_week);
+	return key;
 }
 
 bool FFWriteWeeklyCalendarCsv(const String& dir,
