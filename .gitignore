@@ -103,3 +103,6 @@ venv.bak/
 # Windows
 Thumbs.db
 desktop.ini
+
+# Private-tier scratch: demand briefs, legal-sensitive notes; never commit content here
+tmp/
