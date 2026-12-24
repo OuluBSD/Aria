@@ -118,23 +118,22 @@ bool FFParseRelatedHref(const String& href, String& day_str, int& detail_id) {
 	detail_id = n;
 
 	// "?day=<mon><dd>.<yyyy>" is optional context; take it when present.
+	// Cut at whichever of '#' / '&' comes FIRST — live capture (run of
+	// 2026-12-24, BOJ Ueda solo page) showed hrefs shaped like
+	// "/calendar?day=X&event=Y#detail=Z" where '&' precedes '#'.
 	int day = href.Find("?day=");
+	if(day < 0)
+		day = href.Find("&day=");
 	if(day >= 0) {
 		String v = href.Mid(day + 5);
-		int stop = v.Find("#");
-		if(stop < 0)
-			stop = v.Find("&");
+		int hash = v.Find("#");
+		int amp = v.Find("&");
+		int stop = -1;
+		if(hash >= 0)
+			stop = hash;
+		if(amp >= 0 && (stop < 0 || amp < stop))
+			stop = amp;
 		day_str = stop >= 0 ? v.Mid(0, stop) : v;
-	}
-	else {
-		day = href.Find("&day=");
-		if(day >= 0) {
-			String v = href.Mid(day + 5);
-			int stop = v.Find("#");
-			if(stop < 0)
-				stop = v.Find("&");
-			day_str = stop >= 0 ? v.Mid(0, stop) : v;
-		}
 	}
 	return true;
 }

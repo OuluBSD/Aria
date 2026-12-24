@@ -350,6 +350,12 @@ CONSOLE_APP_MAIN
 		ASSERT(rid == 987654);
 		ASSERT(FFParseRelatedHref("/calendar#detail=42", day, rid));
 		ASSERT(rid == 42 && day.IsEmpty());
+		// Live-capture shape (BOJ Ueda solo page): '&event=' sits BETWEEN
+		// ?day= and #detail= — the day value must cut at the FIRST of
+		// '#'/'&', not fall back to '&' only when '#' is missing.
+		ASSERT(FFParseRelatedHref("/calendar?day=dec24.2026&event=158544#detail=158544", day, rid));
+		ASSERT(day == "dec24.2026");
+		ASSERT(rid == 158544);
 		ASSERT(!FFParseRelatedHref("/calendar?day=Jan05.2027", day, rid)); // no identity anchor
 		ASSERT(!FFParseRelatedHref("/calendar#detail=abc", day, rid));     // junk id
 	}
