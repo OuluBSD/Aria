@@ -312,11 +312,12 @@ struct NavigatorCommand : Command {
 				Cout() << "Evaluating: " << js << "\n";
 				Value res = nav.Eval(js);
 				//geckodriver's execute/sync only yields values from scripts containing an
-				//explicit 'return'; a bare expression would silently evaluate to null, so
-				//wrap such scripts once rather than reporting a misleading empty result.
-				if (res.IsVoid() && js.Find("return") < 0)
+				//explicit 'return'; a bare expression evaluates to JSON null, which parses
+				//into a Null (not Void) Value — result-sniffing proved unreliable, so wrap
+				//return-less scripts up front based on the script text alone.
+				if (js.Find("return") < 0)
 					res = nav.Eval("return (" + js + ");");
-				if (res.IsVoid())
+				if (res.IsVoid() || IsNull(res))
 					Cout() << "Result: (null)\n";
 				else if (res.Is<String>())
 					Cout() << "Result: " << (String)res << "\n";
