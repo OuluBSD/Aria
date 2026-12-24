@@ -37,10 +37,42 @@ static PyValue builtin_exit(const Vector<PyValue>& args, void*) {
 
 static Array<Command> sCommands;
 
+void ExecuteCommand(const Vector<String>& args);
+void ExecuteCommand(const String& cmdLine);
+
+//Splits a script-supplied command string into arguments honouring single/double quotes,
+//so 'nav url eval "document.title + 1"' keeps its script intact instead of shredding on spaces.
+static Vector<String> SplitQuotedArgs(const String& s) {
+	Vector<String> args;
+	String cur;
+	int quote = 0;
+	for (int i = 0; i < s.GetLength(); i++) {
+		char c = s[i];
+		if (quote) {
+			if (c == quote) quote = 0;
+			else cur.Cat(c);
+		}
+		else if (c == '\'' || c == '"') {
+			quote = c;
+		}
+		else if (IsSpace(c)) {
+			if (!cur.IsEmpty()) { args.Add(cur); cur.Clear(); }
+		}
+		else {
+			cur.Cat(c);
+		}
+	}
+	if (!cur.IsEmpty()) args.Add(cur);
+	return args;
+}
+
 void ExecuteCommand(const String& cmdLine) {
-	Vector<String> raw_args = Split(cmdLine, ' ');
-	if (raw_args.GetCount() == 0) return;
-	
+	ExecuteCommand(SplitQuotedArgs(cmdLine));
+}
+
+void ExecuteCommand(const Vector<String>& raw_args) {
+	if (raw_args.IsEmpty()) return;
+
 	String cmdName = raw_args[0];
 	Vector<String> sub_args;
 	for(int i = 1; i < raw_args.GetCount(); i++) sub_args.Add(raw_args[i]);
@@ -247,7 +279,10 @@ struct NavigatorCommand : Command {
 	String GetDescription() const override { return "Direct navigator control"; }
 	void ShowHelp() const override {
 		Cout() << "usage: AriaCLI nav [--headed] <url> [eval <js>]\n"
-		       << "  --headed   open a visible browser window instead of headless\n";
+		       << "  --headed   open a visible browser window instead of headless\n"
+		       << "  eval       run JavaScript in the page; bare expressions are auto-wrapped\n"
+		       << "             in return(...), scripts with an explicit return pass through.\n"
+		       << "             Quote multi-word scripts: nav <url> eval \"document.title\"\n";
 	}
 	void Execute(const Vector<String>& args) override {
 		bool headed = false;
@@ -269,9 +304,24 @@ struct NavigatorCommand : Command {
 			Sleep(5000);
 
 			if (pos.GetCount() >= 3 && pos[1] == "eval") {
-				Cout() << "Evaluating: " << pos[2] << "\n";
-				Value res = nav.Eval(pos[2]);
-				Cout() << "Result: " << AsString(res) << "\n";
+				//Rejoin every remaining token so unquoted multi-word scripts survive;
+				//properly quoted scripts already arrive as one intact token.
+				String js = pos[2];
+				for (int i = 3; i < pos.GetCount(); i++)
+					js << " " << pos[i];
+				Cout() << "Evaluating: " << js << "\n";
+				Value res = nav.Eval(js);
+				//geckodriver's execute/sync only yields values from scripts containing an
+				//explicit 'return'; a bare expression would silently evaluate to null, so
+				//wrap such scripts once rather than reporting a misleading empty result.
+				if (res.IsVoid() && js.Find("return") < 0)
+					res = nav.Eval("return (" + js + ");");
+				if (res.IsVoid())
+					Cout() << "Result: (null)\n";
+				else if (res.Is<String>())
+					Cout() << "Result: " << (String)res << "\n";
+				else
+					Cout() << "Result: " << AsString(res) << "\n";
 			}
 		} catch (const Exc& e) {
 			Cerr() << "Navigator Error: " << e << "\n";
@@ -585,11 +635,7 @@ CONSOLE_APP_MAIN {
 		return;
 	}
 	
-	String cmdLine;
-	for(int i = 0; i < raw_args.GetCount(); i++) {
-		if (i) cmdLine << " ";
-		cmdLine << raw_args[i];
-	}
-	
-	ExecuteCommand(cmdLine);
+	//CommandLine() already honours quotes per-argument; passing the vector straight through
+	//avoids a lossy join+resplit roundtrip that shredded arguments containing spaces.
+	ExecuteCommand(raw_args);
 }
