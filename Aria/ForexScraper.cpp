@@ -402,63 +402,135 @@ bool ForexScraper::ScrapeInvestingCalendar() {
 	return true;
 }
 
+// T8-hardened Oanda rates scrape. The old version was a silence machine:
+// innerText extraction truncated segmented prices ("1.07 06 2" -> 1.07),
+// a fixed 10 s sleep gated readiness, and ANY failure shape still returned
+// true. Full defect list and the live-probed page contract (12 tables x 3-td
+// rows, 132 instruments, textContent-clean numbers, rejected labs-api
+// alternative) live in tmp/t8-oanda-worklog.md. Ingest is now atomic: nothing
+// is written unless every row passes OandaParseRate validation and the pass
+// clears an acceptance threshold; a successful pass REPLACES the rate map
+// (snapshot semantics — vanished symbols die instead of accumulating).
 bool ForexScraper::ScrapeOandaRates() {
 	if (!force && fm.rates.GetCount() > 0) {
 		Time last_t = Null;
 		for(int i = 0; i < fm.rates.GetCount(); i++)
 			if (fm.rates[i].updated > last_t) last_t = fm.rates[i].updated;
-		
+
 		if (GetUtcTime() - last_t < 5 * 60) { // 5 mins for rates
 			Cout() << "ForexScraper: Oanda Rates recently updated, skipping.\n";
 			return true;
 		}
 	}
 
-	Cout() << "ForexScraper: Oanda Rates Navigating to https://www.oanda.com/currency-converter/live-exchange-rates/#Majors%20Pairs ...\n";
-	navigator.Navigate("https://www.oanda.com/currency-converter/live-exchange-rates/#Majors%20Pairs");
-	Sleep(10000);
-	
+	const String url = "https://www.oanda.com/currency-converter/live-exchange-rates/#Majors%20Pairs";
+	Cout() << "ForexScraper: Oanda Rates Navigating to " << url << "...\n";
+	navigator.Navigate(url);
+	BypassConsent(navigator); // Oanda runs OneTrust (cdn.cookielaw.org seen in probes)
+
+	// Counted wait on the real readiness marker — a table whose second row
+	// already carries >=3 cells — instead of the old fixed Sleep(10000).
+	bool ready = false;
+	for(int i = 0; i < 15; i++) {
+		Value c = navigator.Eval("var ok = 'no'; var ts = document.querySelectorAll('table');"
+		                         "for(var k = 0; k < ts.length; k++){"
+		                         "var rs = ts[k].querySelectorAll('tr');"
+		                         "if(rs.length > 1){ var cs = rs[1].querySelectorAll('td');"
+		                         "if(cs.length >= 3){ ok = 'yes'; break; } } } return ok;");
+		if(String(c) == "yes") {
+			ready = true;
+			break;
+		}
+		Sleep(1000);
+	}
+	if(!ready) {
+		Cerr() << "ForexScraper: WARNING - no populated rate table within 15 s on Oanda;"
+		       << " rates NOT scraped (layout change or block page?).\n";
+		return false;
+	}
+
+	// Extraction ships RAW textContent strings; validation is entirely C++-side.
+	// textContent NEVER innerText: price cells render as three stacked styled
+	// divs and innerText's layout spaces truncate naive scans to wrong values.
 	Value res = navigator.Eval(R"(
 		return (function() {
 			const rates = [];
-			const rows = document.querySelectorAll('tr, div[class*="RateRow"]');
-			
-			for(const row of rows) {
-				const text = row.innerText || "";
-				if(text.includes('/') && (text.includes('.') || text.includes(','))) {
-					const cells = row.querySelectorAll('td, div[class*="Cell"]');
-					if(cells.length >= 3) {
-						const symbol = (cells[0].innerText || "").trim();
-						const bid = (cells[1].innerText || "").trim();
-						const ask = (cells[2].innerText || "").trim();
-						if(symbol.includes('/') && symbol.length < 10) {
-							rates.push({ symbol: symbol, bid: bid, ask: ask });
-						}
-					}
+			const tables = document.querySelectorAll('table');
+			for(const t of tables) {
+				const rs = t.querySelectorAll('tr');
+				for(let j = 1; j < rs.length; j++) {   // row 0 is the 'Bid Ask' header
+					const tds = rs[j].querySelectorAll('td');
+					if(tds.length < 3) continue;
+					rates.push({
+						symbol: tds[0].textContent.replace(/\s+/g, ''),
+						bid:    tds[1].textContent.replace(/[\s,]/g, ''),
+						ask:    tds[2].textContent.replace(/[\s,]/g, '')
+					});
 				}
 			}
 			return rates;
 		})()
 	)");
-	
-	if(res.Is<ValueArray>()) {
-		ValueArray va = res;
-		Cout() << "ForexScraper: Oanda extracted " << va.GetCount() << " rates.\n";
-		for(int i = 0; i < va.GetCount(); i++) {
-			ValueMap m = va[i];
-			String sym = m["symbol"];
-			ForexRate& r = fm.rates.GetAdd(sym);
-			r.symbol = sym;
-			String bid_str = m["bid"].ToString();
-			bid_str.Replace(",", "");
-			r.bid = ScanDouble(bid_str);
-			String ask_str = m["ask"].ToString();
-			ask_str.Replace(",", "");
-			r.ask = ScanDouble(ask_str);
-			r.updated = GetUtcTime();
+
+	if(!res.Is<ValueArray>()) {
+		Cerr() << "ForexScraper: WARNING - Oanda extraction returned unexpected shape;"
+		       << " rates NOT scraped.\n";
+		return false;
+	}
+	ValueArray va = res;
+
+	// Phase 1 — validate everything into parallel buffers; the stored map is
+	// untouched until the whole pass proves itself (atomic-ish snapshot swap).
+	Vector<String> ok_syms;
+	Vector<double> ok_bids, ok_asks;
+	int rejected = 0;
+	for(int i = 0; i < va.GetCount(); i++) {
+		ValueMap m = va[i];
+		String s_sym = m["symbol"];
+		String s_bid = m["bid"];
+		String s_ask = m["ask"];
+		String sym;
+		double b = 0, a = 0;
+		if(OandaParseRate(s_sym, s_bid, s_ask, sym, b, a)) {
+			ok_syms.Add() = sym;
+			ok_bids.Add() = b;
+			ok_asks.Add() = a;
+		}
+		else {
+			rejected++;
 		}
 	}
-	
+
+	// Acceptance threshold: the probed page yields 132 rows; anything under 10
+	// valid means the layout moved or a wall page answered — keep the previous
+	// dataset and say so loudly instead of reporting fake success.
+	const int MIN_VALID_RATES = 10;
+	if(ok_syms.GetCount() < MIN_VALID_RATES) {
+		Cerr() << "ForexScraper: WARNING - only " << ok_syms.GetCount() << " valid Oanda rate rows"
+		       << " (< " << MIN_VALID_RATES << "; " << rejected << " rejected);"
+		       << " rates NOT scraped, previous data kept.\n";
+		return false;
+	}
+
+	// Layout-change detection: compare against the previously stored count and
+	// warn (but proceed) when the yield drifts by more than 2x either way.
+	int prev_count = fm.rates.GetCount();
+	if(prev_count > 0 && (ok_syms.GetCount() < prev_count / 2 || ok_syms.GetCount() > prev_count * 2))
+		Cerr() << "ForexScraper: WARNING - Oanda rate count drifted " << prev_count << " -> "
+		       << ok_syms.GetCount() << "; possible page structure change.\n";
+
+	// Phase 2 — commit: replace the snapshot wholesale.
+	fm.rates.Clear();
+	Time now = GetUtcTime();
+	for(int i = 0; i < ok_syms.GetCount(); i++) {
+		ForexRate& r = fm.rates.GetAdd(ok_syms[i]);
+		r.symbol = ok_syms[i];
+		r.bid = ok_bids[i];
+		r.ask = ok_asks[i];
+		r.updated = now;
+	}
+	Cout() << "ForexScraper: Oanda extracted " << ok_syms.GetCount() << " rates ("
+	       << rejected << " row(s) rejected by validation).\n";
 	return true;
 }
 

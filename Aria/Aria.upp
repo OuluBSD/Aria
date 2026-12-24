@@ -39,6 +39,8 @@ file
 	FFSoloDetail.cpp,
 	FFMarketRank.h,
 	FFMarketRank.cpp,
+	OandaRatesParse.h,
+	OandaRatesParse.cpp,
 	DatasetServer.h,
 	DatasetServer.cpp,
 	Facebook.h,

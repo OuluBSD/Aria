@@ -35,6 +35,7 @@ NAMESPACE_UPP
 #include "FFSpreadsParse.h"
 #include "FFSoloDetail.h"
 #include "FFMarketRank.h"
+#include "OandaRatesParse.h"
 #include "DatasetServer.h"
 #include "Facebook.h"
 #include "FacebookScraper.h"

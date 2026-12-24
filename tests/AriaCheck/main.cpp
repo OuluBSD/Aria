@@ -464,6 +464,59 @@ CONSOLE_APP_MAIN
 	ASSERT(FFMarketRelevance(fmNone, t0, 0).GetCount() == 0);
 	Cout() << "PASS: T7 market-relevance helpers verified\n";
 
+	// [7] T8 Oanda rate-parse pure helpers (browser-free). Fixtures from the
+	// live probe of 2026-12-24 (tmp/t8-oanda-worklog.md): 132 rows across 12
+	// tables, every symbol XXX/YYY shaped, prices segmented across styled divs
+	// page-side — C++ receives textContent-stripped strings only.
+	Cout() << "\n[7] Testing T8 Oanda rate-parse helper functions...\n";
+
+	// Symbols: the probed universe spans majors, metals, crypto and exotics.
+	ASSERT(OandaValidSymbol("EUR/USD"));
+	ASSERT(OandaValidSymbol("XAU/USD"));
+	ASSERT(OandaValidSymbol("BTC/USD"));
+	ASSERT(OandaValidSymbol("USD/CNH"));
+	ASSERT(OandaValidSymbol(" GBP/USD ")); // trimmed sides count
+	// Junk must fail, never degrade into fake keys.
+	ASSERT(!OandaValidSymbol(""));
+	ASSERT(!OandaValidSymbol("EURUSD"));        // no separator
+	ASSERT(!OandaValidSymbol("EUR//USD"));      // empty side
+	ASSERT(!OandaValidSymbol("EUR/USD/GBP"));   // two slashes
+	ASSERT(!OandaValidSymbol("EUR/ US D"));     // spaces inside sides
+	ASSERT(!OandaValidSymbol("<td>"));          // markup leak
+	ASSERT(!OandaValidSymbol("EUR/USDddddddd"));// oversized quote side
+	Cout() << "PASS: Oanda symbol validation verified\n";
+
+	// Prices: strict digit grammar; a dot needs digits on both sides; any
+	// stray character poisons; range (0, 1e9) with zero = placeholder reject.
+	double v = 0;
+	ASSERT(OandaScanPrice("1.07062", v) && Abs(v - 1.07062) < 1e-9);
+	ASSERT(OandaScanPrice("48510.78", v) && Abs(v - 48510.78) < 1e-9);
+	fprintf(stderr, "DBG oanda-price: big=%f\n", v);
+	ASSERT(OandaScanPrice(" 0.93398 ", v) && Abs(v - 0.93398) < 1e-9); // trims
+	fprintf(stderr, "DBG oanda-price2: trimmed=%f\n", v);
+	ASSERT(!OandaScanPrice("", v));
+	ASSERT(!OandaScanPrice("na", v));
+	ASSERT(!OandaScanPrice("1.", v));            // trailing dot
+	ASSERT(!OandaScanPrice(".5", v));            // leading-dot form
+	ASSERT(!OandaScanPrice("1.0.6", v));         // two dots
+	ASSERT(!OandaScanPrice("1 564.6", v));       // inner space (segmentation leftover)
+	ASSERT(!OandaScanPrice("1,564.6", v));       // comma poisons (JS strips first)
+	ASSERT(!OandaScanPrice("-1.07", v));         // sign rejected
+	ASSERT(!OandaScanPrice("0", v));             // zero = closed-market placeholder
+	ASSERT(!OandaScanPrice("12abc", v));
+	ASSERT(!OandaScanPrice("99999999999", v));   // above range cap
+	Cout() << "PASS: Oanda price validation verified\n";
+
+	// Combined row parser with the exact live fixture shapes.
+	String osym;
+	double ob = 0, oa = 0;
+	ASSERT(OandaParseRate("EUR/USD", "1.07062", "1.07069", osym, ob, oa));
+	ASSERT(osym == "EUR/USD" && Abs(ob - 1.07062) < 1e-9 && Abs(oa - 1.07069) < 1e-9);
+	ASSERT(!OandaParseRate("EURUSD", "1.07062", "1.07069", osym, ob, oa));
+	ASSERT(!OandaParseRate("EUR/USD", "1.07 06 2", "1.07069", osym, ob, oa)); // segmented leftovers
+	ASSERT(!OandaParseRate("EUR/USD", "1.07062", "", osym, ob, oa));           // half-empty row
+	Cout() << "PASS: T8 Oanda rate-parse helpers verified\n";
+
 	Cout() << "\n========================================\n";
 	Cout() << "ALL AriaCheck TESTS PASSED SUCCESSFULLY!\n";
 	Cout() << "========================================\n";
