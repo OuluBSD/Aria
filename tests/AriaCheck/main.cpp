@@ -291,6 +291,70 @@ CONSOLE_APP_MAIN
 	ASSERT(p0.Is<ValueMap>());
 	Cout() << "PASS: dataset server helpers verified\n";
 
+	// [5] T4 solo-detail pure helpers (browser-free). Fixtures mirror the
+	// live-probed layouts recorded in survey §4 (rounds 1-2).
+	Cout() << "\n[5] Testing T4 solo-detail helper functions...\n";
+
+	// Specs rows: split at the FIRST colon; junk fails cleanly.
+	{
+		String label, value;
+		ASSERT(FFSplitSpecRow("Max Leverage: 1:500", label, value));
+		ASSERT(label == "Max Leverage");
+		ASSERT(value == "1:500");                    // later colons stay in the value
+		ASSERT(!FFSplitSpecRow("no colon here", label, value));
+		ASSERT(!FFSplitSpecRow(": orphan value", label, value)); // empty label side
+	}
+
+	// News rows: pipe-separated tail segments; comments ONLY from a digits run.
+	{
+		String title, date;
+		int comments = 12345;
+		// Round-1 layout: headline+source | date (no comments segment).
+		ASSERT(FFParseNewsRow("AU Financial Aggregates November 2026 From rba.gov.au | Dec 21, 2026",
+		                      title, date, comments));
+		ASSERT(title == "AU Financial Aggregates November 2026 From rba.gov.au");
+		ASSERT(date == "Dec 21, 2026");
+		ASSERT(comments == -1);
+		// Round-2 FF-native layout adds "| N comm…".
+		ASSERT(FFParseNewsRow("Core PCE Price Index From bea.gov | 25 hr ago | 51 comments",
+		                      title, date, comments));
+		ASSERT(date == "25 hr ago");
+		ASSERT(comments == 51);
+		// Garbage comment segment must NOT poison the count.
+		ASSERT(FFParseNewsRow("Some headline | today | na", title, date, comments));
+		ASSERT(comments == -1);
+		// Empty row fails.
+		ASSERT(!FFParseNewsRow("   ", title, date, comments));
+	}
+
+	// News hrefs: /news/<id>-<slug> markers; trackers and junk fail/degrade.
+	{
+		int nid = 7;
+		String slug;
+		ASSERT(FFParseNewsUrl("/news/123456-au-financial-aggregates-november-2026", nid, slug));
+		ASSERT(nid == 123456);
+		ASSERT(slug == "au-financial-aggregates-november-2026");   // only FIRST dash splits
+		ASSERT(FFParseNewsUrl("https://www.forexfactory.com/news/99-x", nid, slug));
+		ASSERT(nid == 99);
+		ASSERT(!FFParseNewsUrl("/hit?id=1", nid, slug));            // tracker sibling
+		ASSERT(FFParseNewsUrl("/news/abc-junk", nid, slug));        // marker present, id junk
+		ASSERT(nid == -1);
+	}
+
+	// Related Events hrefs: #detail=<digits> required; ?day= optional context.
+	{
+		String day;
+		int rid = 0;
+		ASSERT(FFParseRelatedHref("/calendar?day=Jun29.2026#detail=987654", day, rid));
+		ASSERT(day == "Jun29.2026");
+		ASSERT(rid == 987654);
+		ASSERT(FFParseRelatedHref("/calendar#detail=42", day, rid));
+		ASSERT(rid == 42 && day.IsEmpty());
+		ASSERT(!FFParseRelatedHref("/calendar?day=Jan05.2027", day, rid)); // no identity anchor
+		ASSERT(!FFParseRelatedHref("/calendar#detail=abc", day, rid));     // junk id
+	}
+	Cout() << "PASS: T4 solo-detail helpers verified\n";
+
 	Cout() << "\n========================================\n";
 	Cout() << "ALL AriaCheck TESTS PASSED SUCCESSFULLY!\n";
 	Cout() << "========================================\n";

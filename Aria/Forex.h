@@ -19,11 +19,18 @@ struct ForexEvent : Moveable<ForexEvent> {
 	String ff_notes;
 	String why_traders_care;
 	String revision; // appended last so existing Serialize positions stay stable
+	// T4 additions — appended last under the same rule as revision above.
+	// Sourced from calendarComponentStates event objects (probed live
+	// 2026-12-24); they point at the per-event solo page that T4 polls.
+	String ebase_id;            // event-series base id; solo-page slug prefix ("/calendar/<ebaseId>-<slug>")
+	String solo_url;            // relative solo-page path, e.g. "/calendar/892-jn-boj-gov-ueda-speaks"
+	bool   has_linked_threads;  // legacy forum flag; NOT anchor-reachable from solo pages (survey §4 round 2)
+	bool   hide_solo_page;      // page hides its own solo link — such events are not pollable
 
 	void Serialize(Stream& s) {
 		s % id % time % currency % impact % name % forecast % previous % actual
 		  % description % source % speaker % usual_effect % ff_notes % why_traders_care
-		  % revision;
+		  % revision % ebase_id % solo_url % has_linked_threads % hide_solo_page;
 	}
 };
 
@@ -91,6 +98,58 @@ struct BrokerSpread : Moveable<BrokerSpread> {
 	}
 };
 
+// One rendered News row from a solo page's .news-block__item list. The row
+// text carries pipe-separated tail segments ("Title From src | Dec 21, 2026 |
+// 51 comm…"); FFParseNewsRow splits them, the href yields news_id/slug via
+// FFParseNewsUrl. Raw segments are kept so no information is lost when a
+// layout surprise defeats the parse.
+// Plain copyable struct (String/int members only — no containers), unlike
+// its Moveable siblings; keeps Vector<ForexSoloNews> fills copy-based.
+struct ForexSoloNews {
+	String title_source; // first segment: headline (+ "From <source>" suffix)
+	String date_text;    // second segment raw ("Dec 21, 2026", "25 hr ago")
+	int    comments;     // parsed count from third segment; -1 when absent/garbage
+	String url;          // raw href ("/news/<id>-<slug>" or absolute)
+	void Serialize(Stream& s) {
+		s % title_source % date_text % comments % url;
+	}
+};
+
+// T4 solo-detail snapshot for one event (/calendar/<ebaseId>-<slug>), keyed by
+// event id in ForexManager.solos. Fields mirror calendarSoloState.latest plus
+// the DOM-collected News / Specs / Related Events sections (survey §4 spec).
+// A poll pass overwrites the entry and reports deltas against it; only the
+// freshest snapshot per event is persisted.
+struct ForexSoloSnapshot : Moveable<ForexSoloSnapshot> {
+	String event_id;      // calendarSoloState.latest.id (falls back to requested key)
+	String ebase_id;
+	Time   dateline;      // latest.dateline epoch seconds -> UTC Time
+	String impact;        // normalized (FFNormalizeImpactName)
+	String time_label;    // page's own rendering, e.g. "Today 13:30"
+	String actual, forecast, previous, revision;
+	String releaser, checker;
+	bool   has_linked_threads;
+	bool   has_notice;
+	String notice;
+	String description;   // top-level calendarSoloState fields
+	bool   is_data_release;
+	Time   ts;            // capture instant (UTC)
+	// Upcoming occurrence (next in the series); Null-ish times stay Null.
+	Time upcoming_time;
+	String upcoming_label;
+
+	Vector<ForexSoloNews>       news;      // parsed rows, page order (raw text reconstructable: join fields with " | ")
+	VectorMap<String, String>   specs;     // label -> value (FFSplitSpecRow of profile rows)
+	Vector<String>              related_hrefs; // raw a[href*="#detail="] hrefs, deduped, page order
+
+	void Serialize(Stream& s) {
+		s % event_id % ebase_id % dateline % impact % time_label
+		  % actual % forecast % previous % revision % releaser % checker
+		  % has_linked_threads % has_notice % notice % description % is_data_release % ts
+		  % upcoming_time % upcoming_label % news % specs % related_hrefs;
+	}
+};
+
 class ForexManager {
 public:
 	VectorMap<String, ForexEvent> events;
@@ -99,6 +158,8 @@ public:
 	// D13 broker-spread rows keyed "<country>/<slug>"; appended last so
 	// existing Serialize positions stay stable (same rule as revision/status).
 	VectorMap<String, BrokerSpread> brokers;
+	// T4 solo-detail snapshots keyed by event id; appended last under the same rule.
+	VectorMap<String, ForexSoloSnapshot> solos;
 	
 	void Load() {
 		// Pre-revision layouts fail to deserialize cleanly (the field list changed);
@@ -109,6 +170,7 @@ public:
 			trades.Clear();
 			rates.Clear();
 			brokers.Clear();
+			solos.Clear();
 		}
 	}
 	
@@ -117,7 +179,7 @@ public:
 	}
 	
 	void Serialize(Stream& s) {
-		s % events % trades % rates % brokers;
+		s % events % trades % rates % brokers % solos;
 	}
 };
 

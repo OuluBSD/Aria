@@ -117,7 +117,14 @@ static Value FFExtractCalendarEvents(AriaNavigator& navigator) {
 								forecast: e.forecast,
 								previous: e.previous,
 								revision: e.revision,
-								dateline: e.dateline
+								dateline: e.dateline,
+								// T4 solo-page pointers. Booleans ship as 0/1
+								// ints so the C++ side reads plain INT values
+								// (never String() on a bool Value — fork trap).
+								ebaseId: e.ebaseId != null ? e.ebaseId.toString() : '',
+								soloUrl: e.soloUrl || '',
+								hasLinkedThreads: e.hasLinkedThreads ? 1 : 0,
+								hideSoloPage: e.hideSoloPage ? 1 : 0
 							});
 						}
 					}
@@ -151,6 +158,11 @@ static bool FFIngestCalendarEvents(ForexManager& fm, const Value& res, const Str
 			String impact_raw = m["impact"];
 			e.impact = FFNormalizeImpactName(impact_raw);
 			e.revision = m["revision"];
+			// T4 solo-page pointers (extractor ships the flags as 0/1 ints).
+			e.ebase_id = m["ebaseId"];
+			e.solo_url = m["soloUrl"];
+			e.has_linked_threads = ((int)m["hasLinkedThreads"]) != 0;
+			e.hide_solo_page = ((int)m["hideSoloPage"]) != 0;
 			int64 dl = m["dateline"];
 			e.time = Time(1970, 1, 1, 0, 0, 0) + dl;
 		}
@@ -702,6 +714,319 @@ bool ForexScraper::ScrapeFFBrokerSpreads(const String& country) {
 		return false;
 	}
 	return true;
+}
+
+// T4 solo-event detail capture (/calendar/<ebaseId>-<slug>). Reads
+// window.calendarSoloState.latest/upcoming plus the DOM News / Specs / Related
+// Events sections (survey §4 probe rounds 1-2 ground truth) and stores the
+// result as fm.solos[<event id>], overwriting any prior snapshot and printing
+// deltas against it. event_key is either a key of fm.events (solo_url looked
+// up there) or a full https URL for ad-hoc probing.
+bool ForexScraper::ScrapeFFSoloDetail(const String& event_key) {
+	String key_in = TrimBoth(event_key);
+	if(key_in.IsEmpty()) {
+		Cerr() << "ForexScraper: ScrapeFFSoloDetail called with empty event key.\n";
+		return false;
+	}
+
+	String url;
+	const ForexEvent *ce = fm.events.FindPtr(key_in);
+	if(ce) {
+		if(ce->solo_url.IsEmpty()) {
+			Cerr() << "ForexScraper: event '" << key_in << "' has no solo page (hide_solo_page"
+			       << (ce->hide_solo_page ? " set" : " unset") << "); NOT scraped.\n";
+			return false;
+		}
+		url = "https://www.forexfactory.com" + ce->solo_url;
+	}
+	else if(key_in.Find("http") == 0) {
+		url = key_in;
+	}
+	else {
+		Cerr() << "ForexScraper: '" << key_in << "' is neither a known event key nor an http URL.\n";
+		return false;
+	}
+
+	Cout() << "ForexScraper: FF Solo Detail Navigating to " << url << "...\n";
+	navigator.Navigate(url);
+	Sleep(3000);
+	BypassConsent(navigator);
+
+	// Counted wait on the state object instead of another fixed sleep — the
+	// solo page streams its news block in over subsequent seconds, but the
+	// state itself is the readiness marker.
+	bool ready = false;
+	for(int i = 0; i < 10; i++) {
+		Value c = navigator.Eval("return window.calendarSoloState ? 'yes' : 'no';");
+		if(String(c) == "yes") {
+			ready = true;
+			break;
+		}
+		Sleep(1000);
+	}
+	if(!ready) {
+		Cerr() << "ForexScraper: WARNING - calendarSoloState did not appear within 10 s on "
+		       << url << "; solo detail NOT scraped.\n";
+		return false;
+	}
+
+	Value res = navigator.Eval(R"(
+		return (function() {
+			const st = window.calendarSoloState;
+			if(!st) return null;
+			const str = v => (v == null) ? '' : String(v);
+			const num = v => (typeof v === 'number' && isFinite(v)) ? Math.round(v) : 0;
+			const pickE = e => {
+				if(!e) return null;
+				return {
+					id: str(e.id), ebaseId: str(e.ebaseId), dateline: num(e.dateline),
+					impactName: str(e.impactName), timeLabel: str(e.timeLabel),
+					actual: str(e.actual), forecast: str(e.forecast), previous: str(e.previous),
+					revision: str(e.revision), releaser: str(e.releaser), checker: str(e.checker),
+					hasLinkedThreads: e.hasLinkedThreads ? 1 : 0,
+					hasNotice: e.hasNotice ? 1 : 0,
+					notice: str(e.notice)
+				};
+			};
+			// News rows: whitespace-collapsed row text + the primary /news/ href.
+			// Base class selector covers both plain and --stories variants.
+			const news = [];
+			document.querySelectorAll('.news-block__item').forEach(it => {
+				const tx = it.innerText.replace(/\s+/g, ' ').trim();
+				if(!tx) return;
+				let href = '';
+				const a = it.querySelector('a[href*="/news/"]');
+				if(a) href = a.getAttribute('href') || '';
+				news.push({text: tx, href: href});
+			});
+			// Specs: .broker-profile__row entries that follow the 'Specs'
+			// category divider in document order, cut off at the next divider.
+			const divs = Array.from(document.querySelectorAll('.category-divider'));
+			let specsDiv = null;
+			for(const d of divs) {
+				if((d.innerText || '').replace(/\s+/g, ' ').trim() === 'Specs') { specsDiv = d; break; }
+			}
+			const specs = [];
+			if(specsDiv) {
+				document.querySelectorAll('.broker-profile__row').forEach(r => {
+					if(!(specsDiv.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
+					for(const d2 of divs) {
+						if(d2 === specsDiv) continue;
+						if((specsDiv.compareDocumentPosition(d2) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+						   (d2.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING))
+							return; // another divider lies between -> outside the Specs section
+					}
+					specs.push({text: r.innerText.replace(/\s+/g, ' ').trim()});
+				});
+			}
+			// Related Events: every #detail= anchor on the page, deduped, page
+			// order (they also appear inside the news list; both are kept).
+			const related = [];
+			const seenRel = {};
+			document.querySelectorAll('a[href*="#detail="]').forEach(a => {
+				const h = a.getAttribute('href') || '';
+				if(h && !(h in seenRel)) { seenRel[h] = 1; related.push(h); }
+			});
+			return {
+				isDataRelease: st.isDataRelease ? 1 : 0,
+				description: str(st.description),
+				care: str(st.care),
+				notice: str(st.notice),
+				latest: pickE(st.latest),
+				upcoming: pickE(st.upcoming),
+				news: news,
+				specs: specs,
+				related: related
+			};
+		})()
+	)");
+
+	if(!res.Is<ValueMap>()) {
+		Cerr() << "ForexScraper: WARNING - solo extraction returned unexpected shape on "
+		       << url << "; solo detail NOT scraped.\n";
+		return false;
+	}
+	ValueMap top = res;
+	bool have_latest = top["latest"].Is<ValueMap>();
+	bool have_upcoming = top["upcoming"].Is<ValueMap>();
+	if(!have_latest && !have_upcoming) {
+		Cerr() << "ForexScraper: WARNING - calendarSoloState present but carries neither latest nor upcoming on "
+		       << url << "; solo detail NOT scraped.\n";
+		return false;
+	}
+
+	// The primary occurrence drives the typed fields; 'latest' wins when both
+	// exist (that is the occurrence this page is about). Selected as a plain
+	// Value first, then converted by assignment — the proven repo pattern —
+	// because this fork's container types are move-only.
+	Value Pv = have_latest ? top["latest"] : top["upcoming"];
+	ValueMap P = Pv;
+
+	String store_key = P["id"];
+	if(store_key.IsEmpty())
+		store_key = key_in;
+
+	// Fork rule (BrokerSpread precedent): move-only container values live in
+	// the map only via GetAdd + IN-PLACE field fills — this fork exports no
+	// Move() helper and deletes container copy/move paths that would let a
+	// local snapshot be transferred wholesale. Baseline deltas are read off
+	// dst BEFORE it is mutated; poll passes rely on these to spot the release
+	// landing between captures.
+	ForexSoloSnapshot& dst = fm.solos.GetAdd(store_key);
+	String old_actual = dst.actual;
+	String old_revision = dst.revision;
+	int old_news_count = dst.news.GetCount();
+	Vector<String> old_spec_keys;
+	for(int i = 0; i < dst.specs.GetCount(); i++)
+		old_spec_keys.Add(dst.specs.GetKey(i));
+
+	dst.event_id   = P["id"];
+	dst.ebase_id   = P["ebaseId"];
+	int64 dl = P["dateline"];
+	dst.dateline   = Time(1970, 1, 1, 0, 0, 0) + dl;
+	dst.impact     = FFNormalizeImpactName(P["impactName"]);
+	dst.time_label = P["timeLabel"];
+	dst.actual     = P["actual"];
+	dst.forecast   = P["forecast"];
+	dst.previous   = P["previous"];
+	dst.revision   = P["revision"];
+	dst.releaser   = P["releaser"];
+	dst.checker    = P["checker"];
+	dst.has_linked_threads = ((int)P["hasLinkedThreads"]) != 0;
+	dst.has_notice         = ((int)P["hasNotice"]) != 0;
+	dst.notice     = P["notice"];
+	dst.description = top["description"];
+	dst.is_data_release = ((int)top["isDataRelease"]) != 0;
+	dst.ts = GetUtcTime();
+	if(have_upcoming) {
+		ValueMap U = top["upcoming"];
+		int64 udl = U["dateline"];
+		dst.upcoming_time = Time(1970, 1, 1, 0, 0, 0) + udl;
+		dst.upcoming_label = U["timeLabel"];
+	}
+	else {
+		dst.upcoming_time = Null;
+		dst.upcoming_label = "";
+	}
+
+	dst.news.Clear();
+	if(top["news"].Is<ValueArray>()) {
+		ValueArray na = top["news"];
+		for(int i = 0; i < na.GetCount(); i++) {
+			ValueMap m = na[i];
+			ForexSoloNews n; // plain copyable struct (no containers inside)
+			FFParseNewsRow(m["text"], n.title_source, n.date_text, n.comments);
+			n.url = m["href"];
+			dst.news.Add(n);
+		}
+	}
+	dst.specs.Clear();
+	if(top["specs"].Is<ValueArray>()) {
+		ValueArray sa = top["specs"];
+		for(int i = 0; i < sa.GetCount(); i++) {
+			Value sv = sa[i];             // named Value first — repo pattern avoids temp chains
+			String label, value;
+			if(FFSplitSpecRow(sv["text"], label, value))
+				dst.specs.GetAdd(label) = value; // GetAdd fill: proven move-safe map pattern
+		}
+	}
+	dst.related_hrefs.Clear();
+	if(top["related"].Is<ValueArray>()) {
+		ValueArray ra = top["related"];
+		for(int i = 0; i < ra.GetCount(); i++) {
+			String h = ra[i];
+			if(!h.IsEmpty())
+				dst.related_hrefs.Add(h);
+		}
+	}
+
+	if(!old_actual.IsEmpty() || old_news_count > 0) {
+		if(old_actual != dst.actual)
+			Cout() << "ForexScraper: solo delta [" << store_key << "] actual '" << old_actual
+			       << "' -> '" << dst.actual << "'\n";
+		if(old_revision != dst.revision)
+			Cout() << "ForexScraper: solo delta [" << store_key << "] revision '" << old_revision
+			       << "' -> '" << dst.revision << "'\n";
+		int new_news = dst.news.GetCount() - old_news_count;
+		if(new_news > 0)
+			Cout() << "ForexScraper: solo delta [" << store_key << "] +" << new_news << " news item(s)\n";
+		int new_specs = 0;
+		for(int i = 0; i < dst.specs.GetCount(); i++)
+			if(old_spec_keys.Find(dst.specs.GetKey(i)) < 0)
+				new_specs++;
+		if(new_specs > 0)
+			Cout() << "ForexScraper: solo delta [" << store_key << "] +" << new_specs << " spec row(s)\n";
+	}
+
+	Cout() << "ForexScraper: solo snapshot [" << store_key << "] captured: impact=" << dst.impact
+	       << " dateline=" << dst.dateline << " actual='" << dst.actual << "'"
+	       << " news=" << dst.news.GetCount() << " specs=" << dst.specs.GetCount()
+	       << " related=" << dst.related_hrefs.GetCount() << "\n";
+	return true;
+}
+
+// T4 poll loop: walks every candidate (High impact, solo page present, not
+// hidden) whose dateline sits in [now - tol_after_min, now + ahead_min],
+// scraping each solo page once per cadence slot until the window closes.
+// Returns the number of completed passes (0 when nothing was pollable).
+int ForexScraper::PollSoloDetails(int ahead_min, int tol_after_min, int cadence_sec) {
+	if(ahead_min < 0)
+		ahead_min = 0;
+	if(tol_after_min < 0)
+		tol_after_min = 0;
+	if(cadence_sec < 1)
+		cadence_sec = 1; // spec floor is 1-5 s
+
+	Time now = GetUtcTime();
+	Time win_start = now + (int64)(-tol_after_min) * 60;
+	Time win_end   = now + (int64)ahead_min * 60;
+
+	Vector<String> cand;
+	int thread_flagged = 0;
+	for(int i = 0; i < fm.events.GetCount(); i++) {
+		const ForexEvent& e = fm.events[i];
+		if(e.source != "ForexFactory") continue;      // solo pages are FF-native
+		if(e.impact != "High") continue;              // normalized casing since T1
+		if(e.hide_solo_page || e.solo_url.IsEmpty()) continue;
+		if(e.time < win_start || e.time > win_end) continue;
+		if(e.has_linked_threads) thread_flagged++;
+		cand.Add(e.id);
+	}
+	if(cand.IsEmpty()) {
+		Cout() << "ForexScraper: no pollable High-impact candidates in [" << win_start << ", "
+		       << win_end << "] — nothing to do.\n";
+		return 0;
+	}
+	// has_linked_threads is recorded but deliberately NOT gated on: survey §4
+	// round 2 proved forum threads are not anchor-reachable even when flagged,
+	// so headline-level polling IS the whole surface (logged for observability).
+	Cout() << "ForexScraper: polling " << cand.GetCount() << " solo page(s) (" << thread_flagged
+	       << " carry hasLinkedThreads) at " << cadence_sec << " s cadence until " << win_end << ".\n";
+	for(int i = 0; i < cand.GetCount(); i++)
+		Cout() << "  candidate: " << cand[i] << " (" << fm.events.FindPtr(cand[i])->name << ")\n";
+
+	int passes = 0;
+	Time first_pass = GetUtcTime();
+	for(int idx = 0;; idx++) {
+		Time target = first_pass + (int64)idx * cadence_sec;
+		if(idx > 0) {
+			if(target > win_end)
+				break;
+			// Sleep in half-second polls until the slot arrives: keeps average
+			// cadence accurate without leaning on sub-second clock APIs, and a
+			// slow pass simply makes the next slots run back-to-back (never
+			// falls behind schedule).
+			while(GetUtcTime() < target)
+				Sleep(500);
+		}
+		// idx 0 always captures once even if the wall clock ticked past
+		// win_end between window computation and here.
+		Cout() << "ForexScraper: solo poll pass " << (passes + 1) << " at " << GetUtcTime() << "\n";
+		for(int c = 0; c < cand.GetCount(); c++)
+			ScrapeFFSoloDetail(cand[c]);
+		passes++;
+	}
+	return passes;
 }
 
 END_UPP_NAMESPACE

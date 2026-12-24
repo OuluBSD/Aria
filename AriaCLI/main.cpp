@@ -390,6 +390,7 @@ struct ForexCommand : Command {
 		       << "  export [dir]  Write calendar events as one CSV per ISO week (default: ./exports)\n"
 		       << "  trades        List recent trades\n"
 		       << "  brokers <country>  Scrape + list broker spreads for a country (D13)\n"
+		       << "  solo [poll <ahead_min> [cadence_sec]] | <event-id|url>...  T4 solo-page detail\n"
 		       << "  rates         Show live exchange rates\n\n"
 		       << "options:\n"
 		       << "  --force, -f   Force download even if data exists\n";
@@ -500,6 +501,120 @@ struct ForexCommand : Command {
 			}
 			Cout() << "\nCountry '" << want << "': " << total << " broker row(s)"
 			       << (ok ? "" : "  [WARNING: scrape incomplete]") << "\n";
+		}
+		else if (sub == "solo") {
+			scraper.Load();
+
+			// Shared snapshot printer for one stored T4 capture.
+			auto ShowSnapshot = [&](const String& key) {
+				const ForexSoloSnapshot *sp = scraper.GetManager().solos.FindPtr(key);
+				if(!sp) {
+					Cerr() << "No stored solo snapshot under '" << key << "'.\n";
+					return;
+				}
+				Cout() << "--------------------------------------------------\n";
+				Cout() << "Event:    " << sp->event_id << " (ebase " << sp->ebase_id << ")"
+				       << "  [" << sp->impact << "] " << sp->time_label << "\n";
+				Cout() << "Dateline: " << sp->dateline << "  captured " << sp->ts << "\n";
+				Cout() << "Actual:   " << sp->actual << " / Forecast: " << sp->forecast
+				       << " / Prev: " << sp->previous << " / Rev: " << sp->revision << "\n";
+				if(!sp->releaser.IsEmpty()) {
+					Cout() << "Releaser: " << sp->releaser;
+					if(!sp->checker.IsEmpty())
+						Cout() << "  checker: " << sp->checker;
+					Cout() << "\n";
+				}
+				if(sp->has_linked_threads)
+					Cout() << "(legacy hasLinkedThreads flag set — threads NOT anchor-reachable, see survey §4)\n";
+				Cout() << "News (" << sp->news.GetCount() << "):\n";
+				for(int i = 0; i < sp->news.GetCount(); i++) {
+					const ForexSoloNews& n = sp->news[i];
+					int nid = -1;
+					String slug;
+					FFParseNewsUrl(n.url, nid, slug);
+					Cout() << "  [" << (n.comments >= 0 ? Format("%d comm", n.comments) : String("-")) << "] "
+					       << n.title_source;
+					if(!n.date_text.IsEmpty())
+						Cout() << "  (" << n.date_text << ")";
+					if(nid >= 0)
+						Cout() << "  " << n.url;
+					Cout() << "\n";
+				}
+				Cout() << "Specs (" << sp->specs.GetCount() << "):\n";
+				for(int i = 0; i < sp->specs.GetCount(); i++)
+					Cout() << "  " << sp->specs.GetKey(i) << ": " << sp->specs[i] << "\n";
+				Cout() << "Related Events (" << sp->related_hrefs.GetCount() << "):\n";
+				for(int i = 0; i < sp->related_hrefs.GetCount(); i++) {
+					String day;
+					int rid = -1;
+					if(FFParseRelatedHref(sp->related_hrefs[i], day, rid))
+						Cout() << "  #" << rid << (day.IsEmpty() ? "" : "  day=" + day) << "\n";
+					else
+						Cout() << "  " << sp->related_hrefs[i] << "\n";
+				}
+			};
+
+			if(sub_args.GetCount() >= 2 && sub_args[1] == "poll") {
+				if(sub_args.GetCount() < 3) {
+					Cerr() << "usage: AriaCLI forex solo poll <ahead_min> [cadence_sec]\n"
+					       << "  polls High-impact solo pages whose dateline is within ±window\n"
+					       << "  at the given cadence (default 3 s, spec floor 1 s) until now+ahead_min.\n";
+					return;
+				}
+				int ahead = ScanInt(sub_args[2]);
+				int cad = sub_args.GetCount() > 3 ? ScanInt(sub_args[3]) : 3;
+				if(ahead <= 0) {
+					Cerr() << "ahead_min must be a positive number of minutes.\n";
+					return;
+				}
+				int passes = scraper.PollSoloDetails(ahead, 60, cad);
+				Cout() << "Polling finished after " << passes << " pass(es).\n";
+				// Final-state summaries for every candidate that produced a snapshot.
+				const auto& solos = scraper.GetManager().solos;
+				for(int i = 0; i < solos.GetCount(); i++)
+					ShowSnapshot(solos.GetKey(i));
+				scraper.Store();
+				return;
+			}
+
+			if(sub_args.GetCount() < 2) {
+				// Bare 'forex solo': list what is pollable right now (High impact,
+				// solo page present, dateline within ±24 h).
+				Time now = GetUtcTime();
+				Time lo = now + (int64)(-24) * 3600;
+				Time hi = now + (int64)24 * 3600;
+				const auto& events = scraper.GetManager().events;
+				int n = 0;
+				Cout() << "Pollable solo-page candidates (High impact, ±24 h window):\n";
+				for(int i = 0; i < events.GetCount(); i++) {
+					const ForexEvent& e = events[i];
+					if(e.source != "ForexFactory" || e.impact != "High") continue;
+					if(e.hide_solo_page || e.solo_url.IsEmpty()) continue;
+					if(e.time < lo || e.time > hi) continue;
+					n++;
+					Cout() << "  " << e.id << "  " << e.time << "  [" << e.currency << "] " << e.name
+					       << (e.has_linked_threads ? "  (threads-flagged)" : "") << "\n";
+				}
+				if(n == 0)
+					Cout() << "  (none — run 'forex scrape' first or widen the window manually)\n";
+				Cout() << "\nusage: AriaCLI forex solo <event-id|url>...   fetch + show snapshots\n"
+				       << "       AriaCLI forex solo poll <ahead_min> [cadence_sec]   timed polling\n";
+				return;
+			}
+
+			// One-shot: each remaining arg is an event id or a full solo URL.
+			for(int a = 1; a < sub_args.GetCount(); a++) {
+				String arg = sub_args[a];
+				bool ok = scraper.ScrapeFFSoloDetail(arg);
+				scraper.Store();
+				if(!ok)
+					continue;
+				const ForexEvent *ce = scraper.GetManager().events.FindPtr(arg);
+				if(ce)
+					ShowSnapshot(arg);
+				else if(arg.Find("http") == 0)
+					Cout() << "(ad-hoc URL capture stored under its own event id; listing via bare 'forex solo')\n";
+			}
 		}
 		else {
 			ShowHelp();
