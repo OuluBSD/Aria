@@ -269,12 +269,18 @@ CONSOLE_APP_MAIN
 	String nameBack = String(rowv["name"]);
 	fprintf(stderr, "DBG env name-back=[%s]\n", (const char *)nameBack);
 	ASSERT(nameBack == "Fin \"Markets\"");   // escaping round trip intact
+	// Numeric extraction MUST use the typed double cast, never String():
+	// this fork's Value::GetOtherString() funnels every non-string Value
+	// through To<WString>(), which throws an uncaught ValueTypeError on
+	// parsed JSON numbers -> std::terminate -> SIGABRT (CI exit 134 on run
+	// 51626580583 pinpointed String(spv["EUR/USD"]) as the killer).
+	// operator double() covers DOUBLE_V and INT_V via GetOtherDouble().
 	ValueMap spv = rowv["spreads"];
-	double pipval = ScanDouble(String(spv["EUR/USD"]).Begin());
+	double pipval = (double)spv["EUR/USD"];
 	fprintf(stderr, "DBG env pip=%f\n", pipval);
 	ASSERT(Abs(pipval - 0.6) < 1e-9);
 	ValueMap adv = rowv["addons"];
-	double addval = ScanDouble(String(adv["EUR/USD"]).Begin());
+	double addval = (double)adv["EUR/USD"];
 	fprintf(stderr, "DBG env addon=%f\n", addval);
 	ASSERT(Abs(addval - 3.0) < 1e-9);
 	// Empty manager: valid envelope, zero rows.
