@@ -491,10 +491,10 @@ struct ForexCommand : Command {
 				Cout() << "  spreads:";
 				for(int j = 0; j < b.spreads.GetCount(); j++) {
 					String pname = b.spreads.GetKey(j);
-					Cout() << " " << pname << "=" << Float(b.spreads[j], 2);
+					Cout() << " " << Format(" %s=%.2f", pname, b.spreads[j]);
 					const double *ap = b.addons.FindPtr(pname);
 					if(ap && *ap > 0)
-						Cout() << "(+$" << Float(*ap, 2) << ")";
+						Cout() << Format("(+$%.2f)", *ap);
 				}
 				Cout() << "\n";
 			}
