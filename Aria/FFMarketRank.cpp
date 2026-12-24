@@ -2,18 +2,16 @@
 
 NAMESPACE_UPP
 
-// ASCII-only upper-case in place: currency tokens and impact names are pure
-// ASCII, and a character-wise loop sidesteps both locale surprises and this
-// fork's WString case-conversion round trips (see repo history).
-static String FFAsciiUpper(String s) {
-	for(int i = 0; i < s.GetCount(); i++)
-		if(s[i] >= 'a' && s[i] <= 'z')
-			s[i] = char(s[i] - ('a' - 'A'));
-	return s;
+// Case folding goes through the WString round trip (UTF-8-safe charset-aware
+// free functions): this fork's String::operator[] is const/by-value only —
+// the byte-wise ASCII loop it replaces failed to compile on all three
+// compilers (CI run 51642177519), same API-gap family as Vector::Find.
+static String FFUpper(const String& s) {
+	return ToUpper(s.ToWString()).ToString();
 }
 
 double FFImpactWeight(const String& impact) {
-	String u = FFAsciiUpper(TrimBoth(impact));
+	String u = FFUpper(TrimBoth(impact));
 	if(u == "HIGH")
 		return 1.0;
 	if(u == "MEDIUM")
@@ -30,10 +28,10 @@ double FFRankWeight(int rank) {
 }
 
 bool FFCurrencyMatches(const String& symbol, const String& currency) {
-	String cur = FFAsciiUpper(TrimBoth(currency));
+	String cur = FFUpper(TrimBoth(currency));
 	if(cur.IsEmpty())
 		return false;
-	String sym = FFAsciiUpper(symbol);
+	String sym = FFUpper(symbol);
 	int pos = 0;
 	for(;;) {
 		int slash = sym.Find("/", pos);
