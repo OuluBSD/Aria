@@ -62,9 +62,27 @@ struct ForexRate : Moveable<ForexRate> {
 	double ask;
 	double change;
 	Time   updated;
-	
+
 	void Serialize(Stream& s) {
 		s % symbol % bid % ask % change % updated;
+	}
+};
+
+// One instrument row from FF /market's Vuex catalog (T7): mds-core state's
+// instrumentList (~95 entries, probed live 2026-12-24) with id/name/title/
+// class/rank. Keyed by name ("EUR/USD", "Gold/USD", "BTC/USD") in
+// ForexManager.instruments; rank is FF's own site-wide popularity ordering.
+// Moveable lineage REQUIRED (VectorMap relocation static_assert family, see
+// ForexSoloNews below). Fields not needed for ranking (ids, decimals, holiday
+// timestamps) are deliberately NOT persisted.
+struct ForexInstrument : Moveable<ForexInstrument> {
+	String title;  // human-readable pair name ("US Dollar / Mexican Peso")
+	String klass;  // instrument_class_name: Forex / Crypto / Metal / Energy / …
+	int    rank;   // FF market rank (1-based); 0 when absent or junk
+	Time   ts;     // fetch instant (UTC)
+
+	void Serialize(Stream& s) {
+		s % title % klass % rank % ts;
 	}
 };
 
@@ -164,7 +182,11 @@ public:
 	VectorMap<String, BrokerSpread> brokers;
 	// T4 solo-detail snapshots keyed by event id; appended last under the same rule.
 	VectorMap<String, ForexSoloSnapshot> solos;
-	
+	// T7 instrument catalog from FF /market keyed by symbol ("EUR/USD");
+	// appended last under the same rule. Pre-T7 layouts fail LoadFromFile and
+	// fall into the clean-start path below (catalog regenerates by scraping).
+	VectorMap<String, ForexInstrument> instruments;
+
 	void Load() {
 		// Pre-revision layouts fail to deserialize cleanly (the field list changed);
 		// the data is regenerable by re-scraping, so start clean instead of
@@ -175,15 +197,16 @@ public:
 			rates.Clear();
 			brokers.Clear();
 			solos.Clear();
+			instruments.Clear();
 		}
 	}
-	
+
 	void Store() {
 		StoreToFile(*this, ConfigFile("Forex.bin"));
 	}
-	
+
 	void Serialize(Stream& s) {
-		s % events % trades % rates % brokers % solos;
+		s % events % trades % rates % brokers % solos % instruments;
 	}
 };
 

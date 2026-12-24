@@ -361,6 +361,109 @@ CONSOLE_APP_MAIN
 	}
 	Cout() << "PASS: T4 solo-detail helpers verified\n";
 
+	// [6] T7 market-relevance pure helpers (browser-free). The instrument
+	// universe mirrors the live mds-core.instrumentList probe of 2026-12-24
+	// (USD/MXN rank 28 class Forex; classes Forex/Crypto/Metal/Energy).
+	Cout() << "\n[6] Testing T7 market-relevance helper functions...\n";
+
+	// Impact weights: canonical High/Medium/Low trio, case-insensitive input,
+	// unknown/empty degrade to the 0.1 floor rather than failing.
+	fprintf(stderr, "DBG impact-wt: %f %f %f %f\n",
+	        FFImpactWeight("High"), FFImpactWeight("Medium"),
+	        FFImpactWeight("Low"), FFImpactWeight("holiday"));
+	ASSERT(Abs(FFImpactWeight("High")   - 1.0)  < 1e-12);
+	ASSERT(Abs(FFImpactWeight("Medium") - 0.5)  < 1e-12);
+	ASSERT(Abs(FFImpactWeight("Low")    - 0.25) < 1e-12);
+	ASSERT(Abs(FFImpactWeight("")       - 0.1)  < 1e-12);
+	ASSERT(Abs(FFImpactWeight("holiday") - 0.1) < 1e-12);
+	ASSERT(Abs(FFImpactWeight("high")   - 1.0)  < 1e-12); // defensive casing
+	ASSERT(Abs(FFImpactWeight(" MEDIUM ") - 0.5) < 1e-12);
+
+	// Rank weight 1/rank: exact rationals, monotone, junk-safe.
+	fprintf(stderr, "DBG rank-wt: %f %f %f\n", FFRankWeight(1), FFRankWeight(4), FFRankWeight(95));
+	ASSERT(FFRankWeight(1) == 1.0);
+	ASSERT(FFRankWeight(4) == 0.25);
+	ASSERT(FFRankWeight(0) == 0 && FFRankWeight(-7) == 0);
+	ASSERT(FFRankWeight(1) > FFRankWeight(28) && FFRankWeight(28) > FFRankWeight(95));
+
+	// Currency-token overlap: either side of '/' matches, case-insensitive;
+	// empty sides never match. Gold/USD and BTC/USD ride USD events by design.
+	ASSERT(FFCurrencyMatches("EUR/USD", "USD"));
+	ASSERT(FFCurrencyMatches("EUR/USD", "usd"));
+	ASSERT(FFCurrencyMatches("Gold/USD", "USD"));
+	ASSERT(FFCurrencyMatches("BTC/USD", "USD"));
+	ASSERT(FFCurrencyMatches("USD/MXN", "MXN"));
+	ASSERT(!FFCurrencyMatches("EUR/USD", "GBP"));
+	ASSERT(!FFCurrencyMatches("", "USD"));
+	ASSERT(!FFCurrencyMatches("EUR/USD", ""));
+	ASSERT(!FFCurrencyMatches("EURUSD", "USD")); // no separator -> single token mismatch
+
+	// Proximity: flat 1.0 inside +/-6 h, linear decay hitting exactly 0 at
+	// +/-48 h (gate and decay share one boundary), zero beyond.
+	Time t0 = Time(2026, 12, 24, 12, 0, 0);
+	fprintf(stderr, "DBG prox: %f %f %f %f\n",
+	        FFProximityWeight(t0, t0), FFProximityWeight(t0 + 6 * 3600, t0),
+	        FFProximityWeight(t0 + 27 * 3600, t0), FFProximityWeight(t0 + 48 * 3600, t0));
+	ASSERT(FFProximityWeight(t0, t0) == 1.0);
+	ASSERT(FFProximityWeight(t0 + 6 * 3600, t0) == 1.0);   // flat plateau edge
+	ASSERT(FFProximityWeight(t0 - 6 * 3600, t0) == 1.0);   // symmetric past side
+	ASSERT(Abs(FFProximityWeight(t0 + 27 * 3600, t0) - 0.5) < 1e-12); // (48-27)/42
+	ASSERT(Abs(FFProximityWeight(t0 - 27 * 3600, t0) - 0.5) < 1e-12);
+	ASSERT(FFProximityWeight(t0 + 48 * 3600, t0) == 0.0);
+	ASSERT(FFProximityWeight(t0 - 49 * 3600, t0) == 0.0);
+
+	// Composite: perfect row scores exactly 1.0; out-of-window scores 0;
+	// ordering sanity — impact outweighs rank spread, rank breaks downward.
+	ASSERT(Abs(FFRelevanceScore("High", 1, t0, t0) - 1.0) < 1e-12);
+	ASSERT(FFRelevanceScore("High", 1, t0 + 49 * 3600, t0) == 0.0);
+	double s_hi  = FFRelevanceScore("High",   4, t0 + 3600, t0);
+	double s_med = FFRelevanceScore("Medium", 4, t0 + 3600, t0);
+	double s_r1  = FFRelevanceScore("High",   1, t0 + 3600, t0);
+	double s_r95 = FFRelevanceScore("High",  95, t0 + 3600, t0);
+	ASSERT(s_hi > s_med && s_r1 > s_r95);
+
+	// End-to-end ranking over a synthetic manager (rows built IN PLACE — fork
+	// containers are move-only). EUR/USD r1 Forex, BTC/USD r4 Crypto,
+	// EUR/GBP r30 Forex against three events: upcoming High USD CPI (+2 h),
+	// Medium GBP employment (+100 h — outside the window), old Low USD (-80 h).
+	ForexManager fmR;
+	{
+		ForexInstrument& i1 = fmR.instruments.GetAdd("EUR/USD");
+		i1.title = "Euro / US Dollar"; i1.klass = "Forex";  i1.rank = 1;  i1.ts = t0;
+		ForexInstrument& i2 = fmR.instruments.GetAdd("BTC/USD");
+		i2.title = "Bitcoin / US Dollar"; i2.klass = "Crypto"; i2.rank = 4;  i2.ts = t0;
+		ForexInstrument& i3 = fmR.instruments.GetAdd("EUR/GBP");
+		i3.title = "Euro / British Pound"; i3.klass = "Forex";  i3.rank = 30; i3.ts = t0;
+	}
+	{
+		ForexEvent& e1 = fmR.events.GetAdd("9001");
+		e1.id = "9001"; e1.currency = "USD"; e1.impact = "High";
+		e1.name = "CPI y/y"; e1.time = t0 + 2 * 3600;
+		ForexEvent& e2 = fmR.events.GetAdd("9002");
+		e2.id = "9002"; e2.currency = "GBP"; e2.impact = "Medium";
+		e2.name = "Claimant Count"; e2.time = t0 + 100 * 3600;
+		ForexEvent& e3 = fmR.events.GetAdd("9003");
+		e3.id = "9003"; e3.currency = "USD"; e3.impact = "Low";
+		e3.name = "Jobless Claims"; e3.time = t0 - 80 * 3600;
+	}
+	Vector<ForexRelevanceRow> ranked = FFMarketRelevance(fmR, t0, 0);
+	fprintf(stderr, "DBG rank-e2e: n=%d top=[%s] second=[%s]\n", ranked.GetCount(),
+	        ranked.GetCount() > 0 ? (const char *)ranked[0].symbol : "",
+	        ranked.GetCount() > 1 ? (const char *)ranked[1].symbol : "");
+	ASSERT(ranked.GetCount() == 2);          // EUR/GBP loses its only event to the window gate
+	ASSERT(ranked[0].symbol == "EUR/USD");   // rank 1 outranks BTC's rank 4 on the same event
+	ASSERT(ranked[0].event_id == "9001" && ranked[0].klass == "Forex" && ranked[0].rank == 1);
+	ASSERT(ranked[0].in_window == 1);        // the -80 h Low USD event is gated out
+	ASSERT(ranked[1].symbol == "BTC/USD" && ranked[1].klass == "Crypto");
+	ASSERT(ranked[0].score > ranked[1].score);
+	// limit truncates the prefix, never reorders.
+	Vector<ForexRelevanceRow> top1 = FFMarketRelevance(fmR, t0, 1);
+	ASSERT(top1.GetCount() == 1 && top1[0].symbol == "EUR/USD");
+	// Empty catalog -> empty result (never guesses an instrument universe).
+	ForexManager fmNone;
+	ASSERT(FFMarketRelevance(fmNone, t0, 0).GetCount() == 0);
+	Cout() << "PASS: T7 market-relevance helpers verified\n";
+
 	Cout() << "\n========================================\n";
 	Cout() << "ALL AriaCheck TESTS PASSED SUCCESSFULLY!\n";
 	Cout() << "========================================\n";

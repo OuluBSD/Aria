@@ -79,7 +79,13 @@ bool ForexScraper::ScrapeAll() {
 	}
 	
 	ok &= ScrapeInvestingCalendar();
-	
+
+	// T7 instrument catalog: FF ranks drift slowly, so refresh only when the
+	// catalog is missing entirely or an explicit --force asks for it — keeps
+	// routine aggregate scrapes at one extra navigation at most.
+	if(force || fm.instruments.IsEmpty())
+		ok &= ScrapeFFMarketInstruments();
+
 	Cout() << "ForexScraper: Storing results...\n";
 	fm.Store();
 	return ok;
@@ -1035,6 +1041,85 @@ int ForexScraper::PollSoloDetails(int ahead_min, int tol_after_min, int cadence_
 		passes++;
 	}
 	return passes;
+}
+
+// T7 market instrument catalog. The /market hub page carries FF's full
+// instrument universe in its Vuex store (probed live 2026-12-24):
+//   window.dataStore._modules.root._children['mds-core'].state.instrumentList
+// — ~95 objects with name ("USD/MXN"), title, instrument_class_name
+// (Forex/Crypto/Metal/Energy) and rank (FF's own site-wide popularity
+// ordering: 1 = EUR/USD, 2 = Gold, …). Only ranking-relevant fields are
+// extracted; the store is rebuilt by Clear+GetAdd so removed instruments do
+// not linger across fetches.
+bool ForexScraper::ScrapeFFMarketInstruments() {
+	const String url = "https://www.forexfactory.com/market";
+	Cout() << "ForexScraper: FF Market Instruments Navigating to " << url << "...\n";
+	navigator.Navigate(url);
+	Sleep(3000);
+	BypassConsent(navigator);
+
+	// Counted wait on the Vuex module instead of another fixed sleep — same
+	// readiness-marker pattern as the solo-page scrape above.
+	bool ready = false;
+	for(int i = 0; i < 10; i++) {
+		Value c = navigator.Eval("return (window.dataStore && window.dataStore._modules"
+		                         " && window.dataStore._modules.root"
+		                         " && window.dataStore._modules.root._children"
+		                         " && window.dataStore._modules.root._children['mds-core']) ? 'yes' : 'no';");
+		if(String(c) == "yes") {
+			ready = true;
+			break;
+		}
+		Sleep(1000);
+	}
+	if(!ready) {
+		Cerr() << "ForexScraper: WARNING - mds-core Vuex module did not appear within 10 s on "
+		       << url << "; instrument catalog NOT scraped.\n";
+		return false;
+	}
+
+	Value res = navigator.Eval(R"(
+		return (function() {
+			const core = window.dataStore._modules.root._children['mds-core'];
+			if(!core || !core.state) return null;
+			const list = core.state.instrumentList;
+			if(!Array.isArray(list)) return null;
+			const out = [];
+			for(const i of list) {
+				out.push({
+					name:  String(i.name || ''),
+					title: String(i.title || ''),
+					klass: String(i.instrument_class_name || ''),
+					rank:  (typeof i.rank === 'number' && isFinite(i.rank)) ? Math.round(i.rank) : 0
+				});
+			}
+			return out;
+		})()
+	)");
+
+	if(!res.Is<ValueArray>()) {
+		Cerr() << "ForexScraper: WARNING - instrument extraction returned unexpected shape on "
+		       << url << "; catalog NOT scraped.\n";
+		return false;
+	}
+	ValueArray va = res;
+	fm.instruments.Clear();
+	for(int i = 0; i < va.GetCount(); i++) {
+		ValueMap m = va[i];
+		String name = TrimBoth(m["name"]);
+		if(name.IsEmpty())
+			continue;
+		ForexInstrument& ins = fm.instruments.GetAdd(name);
+		ins.title = m["title"];
+		ins.klass = m["klass"];
+		// Numeric Value -> int cast only: never String() on parsed JSON
+		// numbers (fork ValueTypeError trap, see AriaCheck §4 notes).
+		ins.rank = (int)m["rank"];
+		ins.ts   = GetUtcTime();
+	}
+	Cout() << "ForexScraper: stored " << fm.instruments.GetCount() << " market instruments from "
+	       << url << "\n";
+	return true;
 }
 
 END_UPP_NAMESPACE

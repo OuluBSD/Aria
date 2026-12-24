@@ -391,6 +391,8 @@ struct ForexCommand : Command {
 		       << "  trades        List recent trades\n"
 		       << "  brokers <country>  Scrape + list broker spreads for a country (D13)\n"
 		       << "  solo [poll <ahead_min> [cadence_sec]] | <event-id|url>...  T4 solo-page detail\n"
+		       << "  market [N]     Fetch FF /market instrument catalog + show top-N relevance ranking (T7)\n"
+		       << "  rank [N]       Show top-N relevance ranking from stored data only (no navigation)\n"
 		       << "  rates         Show live exchange rates\n\n"
 		       << "options:\n"
 		       << "  --force, -f   Force download even if data exists\n";
@@ -615,6 +617,44 @@ struct ForexCommand : Command {
 				else if(arg.Find("http") == 0)
 					Cout() << "(ad-hoc URL capture stored under its own event id; listing via bare 'forex solo')\n";
 			}
+		}
+		else if (sub == "market" || sub == "rank") {
+			scraper.Load();
+			if(sub == "market") {
+				// T7: catalog refresh only when missing or explicitly forced;
+				// 'forex rank' never navigates and reuses whatever is stored.
+				if(force || scraper.GetManager().instruments.IsEmpty()) {
+					scraper.ScrapeFFMarketInstruments();
+					scraper.Store();
+				}
+				else {
+					Cout() << "Instrument catalog present (" << scraper.GetManager().instruments.GetCount()
+					       << " rows); using stored data — pass --force to refresh.\n";
+				}
+			}
+			if(scraper.GetManager().instruments.IsEmpty()) {
+				Cerr() << "No instrument catalog stored — run 'AriaCLI forex market' first.\n";
+				return;
+			}
+			int n = 15;
+			if(sub_args.GetCount() > 1) {
+				n = ScanInt(sub_args[1]);
+				if(n <= 0)
+					n = 15;
+			}
+			Vector<ForexRelevanceRow> rows = FFMarketRelevance(scraper.GetManager(), GetUtcTime(), n);
+			Cout() << "Market Relevance Ranking (top " << rows.GetCount()
+			       << "; events within +/-48 h, score = 0.4*impact + 0.3*rank-weight + 0.3*proximity):\n";
+			Cout() << "Score   Rank  Instrument        Class     Best matching event\n";
+			Cout() << "---------------------------------------------------------------------------\n";
+			for(int i = 0; i < rows.GetCount(); i++) {
+				const ForexRelevanceRow& r = rows[i];
+				Cout() << Format("%-7.3f %-5d %-17s %-9s [%s] %s @ %s (#%s, %d in window)\n",
+				         r.score, r.rank, r.symbol, r.klass, r.impact, r.event_name,
+				         r.event_time, r.event_id, r.in_window);
+			}
+			if(rows.IsEmpty())
+				Cout() << "  (no instrument matched an in-window event — calendar lull?)\n";
 		}
 		else {
 			ShowHelp();

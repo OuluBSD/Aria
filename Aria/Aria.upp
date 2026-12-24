@@ -37,6 +37,8 @@ file
 	FFSpreadsParse.cpp,
 	FFSoloDetail.h,
 	FFSoloDetail.cpp,
+	FFMarketRank.h,
+	FFMarketRank.cpp,
 	DatasetServer.h,
 	DatasetServer.cpp,
 	Facebook.h,

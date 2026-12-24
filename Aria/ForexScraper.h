@@ -23,6 +23,7 @@ public:
         bool ScrapeFFRates();
 	bool ScrapeFFBrokerSpreads(const String& country); // D13: /brokers/<country>/spreads dataset
 	bool ScrapeFFSoloDetail(const String& event_key);  // T4: one solo page -> fm.solos[event_key]
+	bool ScrapeFFMarketInstruments();                  // T7: /market Vuex catalog -> fm.instruments
 
 	// T4 high-impact detail polling. Polls every candidate (High impact, not
 	// hidden, solo page present) whose dateline lies in [now - tol_after,
