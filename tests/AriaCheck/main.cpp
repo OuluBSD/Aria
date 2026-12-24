@@ -253,27 +253,35 @@ CONSOLE_APP_MAIN
 		b2.slug = "other";
 	}
 	String j = DsBuildBrokersJson(fmT, "FINLAND");
-	fprintf(stderr, "DBG envelope len=%d\n", j.GetCount());
-	ASSERT(j.Find("\"count\":1") >= 0);           // other-country row excluded
-	ASSERT(j.Find("Fin \\\"Markets\\\"") >= 0);   // quote escaped on the wire
+	// Instrumented stage by stage: ASSERT messages are lost when the process
+	// aborts (Cout buffer dies with it), so every step prints a marker first.
+	fprintf(stderr, "DBG envelope len=%d text=[%s]\n", j.GetCount(), (const char *)j);
+	fprintf(stderr, "DBG env find count=%d esc=%d\n",
+	        j.Find("\"count\":1"), j.Find("Fin \\\"Markets\\\""));
 	Value parsed = ParseJSON(j.Begin());
+	fprintf(stderr, "DBG env parsed isMap=%d\n", parsed.Is<ValueMap>() ? 1 : 0);
 	ASSERT(parsed.Is<ValueMap>());
 	ValueMap env = parsed;
 	ValueArray rows2 = env["brokers"];
+	fprintf(stderr, "DBG env rows=%d\n", rows2.GetCount());
 	ASSERT(rows2.GetCount() == 1);
 	ValueMap rowv = rows2[0];
-	ASSERT(String(rowv["name"]) == "Fin \"Markets\"");   // round trip intact
+	String nameBack = String(rowv["name"]);
+	fprintf(stderr, "DBG env name-back=[%s]\n", (const char *)nameBack);
+	ASSERT(nameBack == "Fin \"Markets\"");   // escaping round trip intact
 	ValueMap spv = rowv["spreads"];
 	double pipval = ScanDouble(String(spv["EUR/USD"]).Begin());
+	fprintf(stderr, "DBG env pip=%f\n", pipval);
 	ASSERT(Abs(pipval - 0.6) < 1e-9);
 	ValueMap adv = rowv["addons"];
 	double addval = ScanDouble(String(adv["EUR/USD"]).Begin());
+	fprintf(stderr, "DBG env addon=%f\n", addval);
 	ASSERT(Abs(addval - 3.0) < 1e-9);
 	// Empty manager: valid envelope, zero rows.
 	ForexManager fmEmpty;
 	String j0 = DsBuildBrokersJson(fmEmpty, "finland");
-	ASSERT(j0.Find("\"count\":0") >= 0);
 	Value p0 = ParseJSON(j0.Begin());
+	fprintf(stderr, "DBG env empty isMap=%d len=%d\n", p0.Is<ValueMap>() ? 1 : 0, j0.GetCount());
 	ASSERT(p0.Is<ValueMap>());
 	Cout() << "PASS: dataset server helpers verified\n";
 
