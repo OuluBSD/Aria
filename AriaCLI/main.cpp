@@ -456,7 +456,10 @@ struct ForexCommand : Command {
 			Cout() << "--------------------------------------------------\n";
 			for(int i = 0; i < rates.GetCount(); i++) {
 				const auto& r = rates[i];
-				Cout() << Format("%-12s %-10.5f %-10.5f %s\n", r.symbol, r.bid, r.ask, r.updated);
+				// Same Format()-cannot-render-Time rule as the T7 rank rows:
+				// stream the timestamp instead of passing it as %s.
+				Cout() << Format("%-12s %-10.5f %-10.5f ", r.symbol, r.bid, r.ask)
+				       << r.updated << "\n";
 			}
 		}
 		else if (sub == "trades") {
@@ -649,9 +652,13 @@ struct ForexCommand : Command {
 			Cout() << "---------------------------------------------------------------------------\n";
 			for(int i = 0; i < rows.GetCount(); i++) {
 				const ForexRelevanceRow& r = rows[i];
-				Cout() << Format("%-7.3f %-5d %-17s %-9s [%s] %s @ %s (#%s, %d in window)\n",
-				         r.score, r.rank, r.symbol, r.klass, r.impact, r.event_name,
-				         r.event_time, r.event_id, r.in_window);
+				// Time never goes through Format() as %s: this fork renders it
+				// "<N/A 's' for type N>" (live-caught in T7 acceptance); stream
+				// it with << instead, same rule as FFEventToCsvRow's alpha caveat.
+				Cout() << Format("%-7.3f %-5d %-17s %-9s [%s] %s @ ",
+				                 r.score, r.rank, r.symbol, r.klass, r.impact, r.event_name)
+				       << r.event_time
+				       << Format(" (#%s, %d in window)\n", r.event_id, r.in_window);
 			}
 			if(rows.IsEmpty())
 				Cout() << "  (no instrument matched an in-window event — calendar lull?)\n";
