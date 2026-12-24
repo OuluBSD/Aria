@@ -18,10 +18,12 @@ struct ForexEvent : Moveable<ForexEvent> {
 	String usual_effect;
 	String ff_notes;
 	String why_traders_care;
-	
+	String revision; // appended last so existing Serialize positions stay stable
+
 	void Serialize(Stream& s) {
 		s % id % time % currency % impact % name % forecast % previous % actual
-		  % description % source % speaker % usual_effect % ff_notes % why_traders_care;
+		  % description % source % speaker % usual_effect % ff_notes % why_traders_care
+		  % revision;
 	}
 };
 
@@ -60,7 +62,14 @@ public:
 	VectorMap<String, ForexRate>  rates;
 	
 	void Load() {
-		LoadFromFile(*this, ConfigFile("Forex.bin"));
+		// Pre-revision layouts fail to deserialize cleanly (the field list changed);
+		// the data is regenerable by re-scraping, so start clean instead of
+		// propagating a half-read state.
+		if(!LoadFromFile(*this, ConfigFile("Forex.bin"))) {
+			events.Clear();
+			trades.Clear();
+			rates.Clear();
+		}
 	}
 	
 	void Store() {

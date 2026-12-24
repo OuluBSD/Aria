@@ -59,6 +59,23 @@ CONSOLE_APP_MAIN
 	ASSERT(esc_quote == "\"say \"\"hi\"\"\"");
 	Cout() << "PASS: CSV field escaping verified\n";
 
+	// Impact normalization: ForexFactory sends lowercase impactName; stored
+	// values must match the CSV contract's High/Medium/Low trio. Unknown and
+	// empty values pass through verbatim (trimmed).
+	fprintf(stderr, "DBG impact: [%s] [%s] [%s] [%s] [%s]\n",
+	        (const char *)FFNormalizeImpactName("high"),
+	        (const char *)FFNormalizeImpactName(" MEDIUM "),
+	        (const char *)FFNormalizeImpactName("low"),
+	        (const char *)FFNormalizeImpactName(""),
+	        (const char *)FFNormalizeImpactName("holiday"));
+	ASSERT(FFNormalizeImpactName("high") == "High");
+	ASSERT(FFNormalizeImpactName("medium") == "Medium");
+	ASSERT(FFNormalizeImpactName("low") == "Low");
+	ASSERT(FFNormalizeImpactName(" HIGH ") == "High");
+	ASSERT(FFNormalizeImpactName("") == "");
+	ASSERT(FFNormalizeImpactName("holiday") == "holiday");
+	Cout() << "PASS: impact normalization verified\n";
+
 	// Row rendering: timestamp ISO-8601 UTC, columns in CalEvent order.
 	ForexEvent ev;
 	ev.id = "12345";

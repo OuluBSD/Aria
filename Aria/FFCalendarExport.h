@@ -13,6 +13,11 @@ String FFCsvHeader();
 String FFCsvEscapeField(const String& s);
 String FFEventToCsvRow(const ForexEvent& e);
 
+// Normalizes an impact label at ingest so stored values match the CSV
+// contract's High/Medium/Low trio. ForexFactory sends lowercase impactName
+// ("low"); anything unrecognized passes through verbatim (trimmed).
+String FFNormalizeImpactName(const String& raw);
+
 // ISO-8601 week number of t (Mon-start weeks, Thursday-rule years).
 // iso_year receives the ISO year the week belongs to (may differ from the
 // calendar year at year boundaries).

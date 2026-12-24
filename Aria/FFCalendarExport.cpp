@@ -25,6 +25,20 @@ String FFCsvHeader() {
 	return "timestamp,impact,title,currency,forecast,previous,actual,id,source";
 }
 
+String FFNormalizeImpactName(const String& raw) {
+	String trimmed = TrimBoth(raw);
+	// Case folding through the WString round trip (repo convention: per-byte
+	// tolower() on String is unsafe for UTF-8 multibyte sequences).
+	String low = ToLower(trimmed.ToWString()).ToString();
+	if(low == "high")
+		return "High";
+	if(low == "medium")
+		return "Medium";
+	if(low == "low")
+		return "Low";
+	return trimmed;
+}
+
 String FFEventToCsvRow(const ForexEvent& e) {
 	// Time derives from Date and carries y/m/d/h/m/s directly. Scraped event
 	// times are stored as UTC epoch offsets, so label them UTC.

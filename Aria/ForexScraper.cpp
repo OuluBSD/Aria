@@ -90,6 +90,7 @@ bool ForexScraper::ScrapeFFCalendar(int days_offset) {
 								actual: e.actual,
 								forecast: e.forecast,
 								previous: e.previous,
+								revision: e.revision,
 								dateline: e.dateline
 							});
 						}
@@ -114,7 +115,9 @@ bool ForexScraper::ScrapeFFCalendar(int days_offset) {
 			e.actual = m["actual"];
 			e.forecast = m["forecast"];
 			e.previous = m["previous"];
-			e.impact = m["impact"];
+			String impact_raw = m["impact"];
+			e.impact = FFNormalizeImpactName(impact_raw);
+			e.revision = m["revision"];
 			int64 dl = m["dateline"];
 			e.time = Time(1970, 1, 1, 0, 0, 0) + dl;
 		}
