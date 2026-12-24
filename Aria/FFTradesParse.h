@@ -20,7 +20,8 @@
 bool FFSplitTradeOverview(const String& text, String& symbol, String& price_str);
 
 // Scans a price with thousands commas removed ("1,564.6" -> 1564.6).
-// Unparseable input yields 0 (ScanDouble semantics).
+// Strings without any digit yield 0 by explicit guard (ScanDouble's own
+// failure value is not reliably zero in this U++ fork).
 double FFScanCommaPrice(const String& s);
 
 // Converts a time-ago phrase to whole minutes: "7 min ago" -> 7,

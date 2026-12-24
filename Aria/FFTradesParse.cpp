@@ -65,7 +65,17 @@ bool FFSplitTradeOverview(const String& text, String& symbol, String& price_str)
 double FFScanCommaPrice(const String& s) {
 	String t = s;
 	t.Replace(",", "");
-	return ScanDouble(t);
+	// ScanDouble's own failure value is not reliably zero in this U++ fork
+	// (CI caught "na" tripping an ==0 assertion, 2026-12-24), so the contract
+	// "no parseable number -> 0" is enforced here explicitly: bail out unless
+	// the string actually carries a digit.
+	bool digit = false;
+	for(int i = 0; i < t.GetCount(); i++)
+		if(t[i] >= '0' && t[i] <= '9') {
+			digit = true;
+			break;
+		}
+	return digit ? ScanDouble(t) : 0.0;
 }
 
 int FFParseTimeAgoMinutes(const String& s) {
