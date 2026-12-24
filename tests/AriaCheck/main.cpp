@@ -241,7 +241,9 @@ CONSOLE_APP_MAIN
 	b1.spreads.GetAdd("EUR/USD") = 0.6;
 	b1.addons.GetAdd("EUR/USD") = 3.0;
 	b1.updated = Time(2026, 12, 24, 12, 0, 0);
-	BrokerSpread b2 = b1;
+	// NOTE: BrokerSpread holds VectorMaps and this fork's containers are
+	// move-only (deleted copy ctor) — build the second row from scratch.
+	BrokerSpread b2;
 	b2.country = "sweden";
 	b2.slug = "other";
 	fmT.brokers.Add("finland/test-broker", b1);
