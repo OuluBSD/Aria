@@ -683,11 +683,17 @@ bool ForexScraper::ScrapeFFBrokerSpreads(const String& country) {
 	       << slug_country << "' (" << fm.brokers.GetCount() << " total in manager).\n";
 	if(logs_v.Is<ValueArray>()) {
 		ValueArray la = logs_v;
-		// Log rows are arrays of cell texts; row 0 is the Broker|Updated|... header.
+		// Log rows are arrays of cell texts; row 0 is the Broker|Updated|Field|
+		// action header. Live-probed 2026-12-24: data-row cell 0 is a logo-only
+		// link with NO innerText, and broker identity there is only a logo
+		// filename (not the profile slug), so freshness reports cells 1-2
+		// (date, field) and per-broker log mapping is deliberately skipped.
 		if(la.GetCount() > 1 && la[1].Is<ValueArray>()) {
 			ValueArray lrow = la[1];
-			String first = lrow.GetCount() > 0 ? String(lrow[0]) : "";
-			Cout() << "ForexScraper: broker-logs freshest entry: " << first << "\n";
+			String when = lrow.GetCount() > 1 ? String(lrow[1]) : "";
+			String what = lrow.GetCount() > 2 ? String(lrow[2]) : "";
+			String desc = (when.IsEmpty() && what.IsEmpty()) ? String("(unnamed)") : when + " [" + what + "]";
+			Cout() << "ForexScraper: broker-logs freshest entry: " << desc << "\n";
 		}
 	}
 	if(ingested == 0) {
