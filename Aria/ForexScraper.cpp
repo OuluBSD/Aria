@@ -74,8 +74,16 @@ bool ForexScraper::ScrapeFFCalendar(int days_offset) {
 	
 	Value res = navigator.Eval(R"(
 		return (function() {
-			if(!window.calendarComponentStates || !window.calendarComponentStates[1]) return null;
-			const data = window.calendarComponentStates[1];
+			// The component key under calendarComponentStates is an implementation
+			// detail of the page (historically "1"); pick whichever entry actually
+			// carries the days payload instead of hardcoding it.
+			const ccs = window.calendarComponentStates;
+			if(!ccs) return null;
+			let data = null;
+			for(const k in ccs) {
+				if(ccs[k] && ccs[k].days) { data = ccs[k]; break; }
+			}
+			if(!data) return null;
 			const result = [];
 			if(data.days) {
 				for(const day of data.days) {
@@ -121,8 +129,15 @@ bool ForexScraper::ScrapeFFCalendar(int days_offset) {
 			int64 dl = m["dateline"];
 			e.time = Time(1970, 1, 1, 0, 0, 0) + dl;
 		}
+	} else {
+		// Null means the page state was missing or unrecognizable — not a legitimately
+		// empty weekend day (those still yield an array). Say so loudly and let the
+		// aggregate scrape result reflect the miss instead of silently reporting success.
+		Cerr() << "ForexScraper: WARNING - no calendar state found on " << url
+		       << " (calendarComponentStates missing or unrecognized); day NOT scraped.\n";
+		return false;
 	}
-	
+
 	return true;
 }
 
