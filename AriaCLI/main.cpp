@@ -393,6 +393,9 @@ struct ForexCommand : Command {
 		       << "  solo [poll <ahead_min> [cadence_sec]] | <event-id|url>...  T4 solo-page detail\n"
 		       << "  market [N]     Fetch FF /market instrument catalog + show top-N relevance ranking (T7)\n"
 		       << "  rank [N]       Show top-N relevance ranking from stored data only (no navigation)\n"
+		       << "  backfill <YYYY-MM-DD> [YYYY-MM-DD] [--dry-run]\n"
+		       << "                  T9: pull historical ?week= windows into the event store;\n"
+		       << "                  resumable via sidecar watermark; ~8 s per week window\n"
 		       << "  rates         Show live exchange rates\n\n"
 		       << "options:\n"
 		       << "  --force, -f   Force download even if data exists\n";
@@ -662,6 +665,38 @@ struct ForexCommand : Command {
 			}
 			if(rows.IsEmpty())
 				Cout() << "  (no instrument matched an in-window event — calendar lull?)\n";
+		}
+		else if (sub == "backfill") {
+			// T9: historical ?week= walk. Explicit range REQUIRED (a full-history
+			// run is hours of paced navigation — no accidental multi-hour launches).
+			scraper.Load();
+			bool dry = false;
+			Vector<String> pos;
+			for(int i = 1; i < sub_args.GetCount(); i++) {
+				if(sub_args[i] == "--dry-run")
+					dry = true;
+				else
+					pos.Add(sub_args[i]);
+			}
+			if(pos.IsEmpty()) {
+				Cerr() << "Usage: AriaCLI forex backfill <YYYY-MM-DD> [YYYY-MM-DD] [--dry-run]\n";
+				return;
+			}
+			Time t_from, t_to;
+			if(!FFParseISODate(pos[0], t_from)) {
+				Cerr() << "Bad from-date [" << pos[0] << "] — expected strict YYYY-MM-DD.\n";
+				return;
+			}
+			if(pos.GetCount() > 1) {
+				if(!FFParseISODate(pos[1], t_to)) {
+					Cerr() << "Bad to-date [" << pos[1] << "] — expected strict YYYY-MM-DD.\n";
+					return;
+				}
+			}
+			else {
+				t_to = GetUtcTime(); // default: backfill up to now
+			}
+			scraper.BackfillFFCalendar(t_from, t_to, dry);
 		}
 		else {
 			ShowHelp();

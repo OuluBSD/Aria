@@ -19,6 +19,7 @@ public:
 	// ForexFactory
 	bool ScrapeFFCalendar(int days_offset = 0); // 0 = today, -7 to +7 (single-day ?day= view)
 	bool ScrapeFFCalendarWeek(Time week_start); // rolling 7-day ?week= view anchored at week_start
+	bool BackfillFFCalendar(const Time& from, const Time& to, bool dry_run); // T9: historical ?week= walk, sidecar-resumable
 	bool ScrapeFFTrades();
         bool ScrapeFFRates();
 	bool ScrapeFFBrokerSpreads(const String& country); // D13: /brokers/<country>/spreads dataset

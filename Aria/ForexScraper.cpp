@@ -2,9 +2,10 @@
 
 NAMESPACE_UPP
 
+// Delegates to the shared T9 anchor helper so URL building and backfill
+// planning can never drift apart (single source of truth in FFBackfill.cpp).
 static String GetFFDateString(Time t) {
-	const char *months[] = { "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" };
-	return Format("%s%d.%d", months[t.month - 1], t.day, t.year);
+	return FFWeekAnchor(t);
 }
 
 static void BypassConsent(AriaNavigator& navigator) {
@@ -217,8 +218,71 @@ bool ForexScraper::ScrapeFFCalendarWeek(Time week_start) {
 	Sleep(3000);
 	BypassConsent(navigator);
 	Sleep(2000);
-	
+
 	return FFIngestCalendarEvents(fm, FFExtractCalendarEvents(navigator), url);
+}
+
+// T9 historical backfill. Walks ?week= windows in exact 7-day steps from
+// 'from' through 'to' — recon-proven era-invariant rolling-window semantics
+// (tmp/t9-backfill-worklog.md: jan5.2008 through jan5.2020 all return the
+// seven day-buckets starting at the anchor). Resumability lives in a SIDECAR
+// file rather than a new Serialize field: appending one would trip the
+// clean-start Load path and wipe every stored bin (T4/T7 precedent showed how
+// costly that is). Watermark = ISO date of the last CONSECUTIVELY completed
+// window start; a failed window pins it so the next run refetches from the
+// gap — already-good windows then refetch too, which is harmless (idempotent
+// GetAdd-by-id ingest) and keeps correctness ahead of speed.
+bool ForexScraper::BackfillFFCalendar(const Time& from, const Time& to, bool dry_run) {
+	Vector<String> anchors;
+	int planned = FFBackfillPlan(from, to, anchors);
+	if(planned == 0) {
+		Cerr() << "ForexScraper: backfill range is empty (from after to?) — nothing to do.\n";
+		return false;
+	}
+	Cout() << "ForexScraper: backfill plan = " << planned << " week window(s), "
+	       << anchors[0] << " .. " << anchors[planned - 1] << "\n";
+	if(dry_run) {
+		for(int i = 0; i < planned; i++)
+			Cout() << "  window " << (i + 1) << "/" << planned << "  ?week=" << anchors[i] << "\n";
+		return true;
+	}
+
+	String watermark = TrimBoth(LoadFile(ConfigFile("Backfill.state")));
+	static const int64 DAY = 24LL * 3600;
+	int done = 0, skipped = 0, failed = 0;
+	bool streak = true; // consecutive-success run intact -> watermark may advance
+	for(int i = 0; i < planned; i++) {
+		Time win_start = from + (int64)i * 7 * DAY;
+		String iso = FFISODate(win_start);
+		if(!watermark.IsEmpty() && iso <= watermark) {
+			skipped++; // ISO strings compare lexicographically = chronologically
+			continue;
+		}
+		bool ok = ScrapeFFCalendarWeek(win_start);
+		if(!ok) {
+			Sleep(5000);
+			ok = ScrapeFFCalendarWeek(win_start); // one retry, then pin the watermark
+		}
+		if(ok) {
+			done++;
+			if(streak)
+				watermark = iso;
+			if(done % 25 == 0)
+				fm.Store(); // bounded crash-loss checkpoint
+		}
+		else {
+			failed++;
+			streak = false;
+			Cerr() << "ForexScraper: WARNING - backfill window " << anchors[i]
+			       << " failed twice; watermark pinned, resume will refetch from here.\n";
+		}
+	}
+	SaveFile(ConfigFile("Backfill.state"), watermark);
+	fm.Store();
+	Cout() << "ForexScraper: backfill finished — done=" << done << " skipped=" << skipped
+	       << " failed=" << failed << "; watermark=" << (watermark.IsEmpty() ? "(none)" : watermark)
+	       << "; total events=" << fm.events.GetCount() << "\n";
+	return failed == 0;
 }
 
 bool ForexScraper::ScrapeFFTrades() {

@@ -517,6 +517,52 @@ CONSOLE_APP_MAIN
 	ASSERT(!OandaParseRate("EUR/USD", "1.07062", "", osym, ob, oa));           // half-empty row
 	Cout() << "PASS: T8 Oanda rate-parse helpers verified\n";
 
+	// [8] T9 backfill pure helpers (browser-free). Anchor format contract is
+	// the live-verified "?week=" URL string (jan5.2020 / jan5.2008 probes in
+	// tmp/t9-backfill-worklog.md); ISO sidecar strings must round trip.
+	Cout() << "\n[8] Testing T9 backfill helper functions...\n";
+
+	ASSERT(FFWeekAnchor(Time(2026, 12, 24)) == "dec24.2026");
+	ASSERT(FFWeekAnchor(Time(2020, 1, 5)) == "jan5.2020");   // no leading zero on day
+	ASSERT(FFWeekAnchor(Time(2008, 1, 5)) == "jan5.2008");
+	fprintf(stderr, "DBG anchor: [%s]\n", (const char *)FFWeekAnchor(Time(2020, 1, 5)));
+	ASSERT(FFISODate(Time(2020, 1, 5)) == "2020-01-05");
+	ASSERT(FFISODate(Time(1999, 12, 31)) == "1999-12-31");
+
+	Time tf;
+	ASSERT(FFParseISODate("2020-01-01", tf) && tf.year == 2020 && tf.month == 1 && tf.day == 1);
+	ASSERT(FFParseISODate("2020-02-29", tf) && tf.day == 29);   // leap year ok
+	ASSERT(!FFParseISODate("2019-02-29", tf));                  // not a leap year
+	ASSERT(FFParseISODate("2000-02-29", tf));                   // century leap IS valid (div 400)
+	ASSERT(!FFParseISODate("1900-02-29", tf));                  // div-100 non-leap rule
+	ASSERT(!FFParseISODate("2020-04-31", tf));                  // April ends at 30
+	ASSERT(!FFParseISODate("2020-12-32", tf));
+	ASSERT(!FFParseISODate("2020-1-1", tf));                    // strict two-digit forms only
+	ASSERT(!FFParseISODate("2020/01/01", tf));
+	ASSERT(!FFParseISODate("", tf));
+	ASSERT(!FFParseISODate("garbage", tf));
+	ASSERT(!FFParseISODate("2020-13-01", tf));
+	ASSERT(!FFParseISODate("2020-00-10", tf));
+	ASSERT(FFParseISODate(" 2020-03-15 ", tf) && tf.month == 3); // surrounding whitespace trims
+	ASSERT(FFParseISODate(FFISODate(tf), tf));                   // round trip
+
+	// Plan: exact 7-day stepping; a window starting exactly at 'to' IS included.
+	Vector<String> anch;
+	ASSERT(FFBackfillPlan(Time(2019, 12, 28), Time(2020, 1, 11), anch) == 3);
+	ASSERT(anch.GetCount() == 3);
+	ASSERT(anch[0] == "dec28.2019" && anch[1] == "jan4.2020" && anch[2] == "jan11.2020");
+	fprintf(stderr, "DBG plan: n=%d a0=[%s] a2=[%s]\n", anch.GetCount(),
+	        (const char *)anch[0], (const char *)anch[2]);
+	// Single-day range -> one window covering just that day.
+	ASSERT(FFBackfillPlan(Time(2020, 5, 5), Time(2020, 5, 5), anch) == 1 && anch[0] == "may5.2020");
+	// 8-day range -> two windows (anchor days 0 and 7).
+	ASSERT(FFBackfillPlan(Time(2020, 5, 5), Time(2020, 5, 12), anch) == 2);
+	// Inverted range -> empty result, never negative.
+	ASSERT(FFBackfillPlan(Time(2020, 5, 10), Time(2020, 5, 1), anch) == 0 && anch.GetCount() == 0);
+	// Cap: absurd ranges truncate at 2000 windows (~38 years), never run away.
+	ASSERT(FFBackfillPlan(Time(1, 1, 1), Time(9999, 12, 31), anch) == 2000);
+	Cout() << "PASS: T9 backfill helpers verified\n";
+
 	Cout() << "\n========================================\n";
 	Cout() << "ALL AriaCheck TESTS PASSED SUCCESSFULLY!\n";
 	Cout() << "========================================\n";

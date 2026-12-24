@@ -41,6 +41,8 @@ file
 	FFMarketRank.cpp,
 	OandaRatesParse.h,
 	OandaRatesParse.cpp,
+	FFBackfill.h,
+	FFBackfill.cpp,
 	DatasetServer.h,
 	DatasetServer.cpp,
 	Facebook.h,
