@@ -205,11 +205,12 @@ bool ForexScraper::ScrapeFFCalendarWeek(Time week_start) {
 
 bool ForexScraper::ScrapeFFTrades() {
 	if (!force && fm.trades.GetCount() > 0) {
-		// Check freshness (last 15 mins)
+		// Check freshness (last 15 mins). NOTE: times are event times (T6), so
+		// this gate reflects feed activity rather than our last scrape run.
 		Time last_t = Null;
 		for(int i = 0; i < fm.trades.GetCount(); i++)
 			if (fm.trades[i].time > last_t) last_t = fm.trades[i].time;
-		
+
 		if (GetUtcTime() - last_t < 15 * 60) {
 			Cout() << "ForexScraper: FF Trades recently updated, skipping.\n";
 			return true;
@@ -220,20 +221,20 @@ bool ForexScraper::ScrapeFFTrades() {
 	navigator.Navigate("https://www.forexfactory.com/trades");
 	Sleep(3000);
 	BypassConsent(navigator);
-	
-	navigator.Eval(R"(
-		(function() {
-			let count = 0;
-			const itv = setInterval(() => {
-				window.scrollTo(0, 1000);
-				if(document.querySelectorAll('.trades_activity__row').length > 0 || count++ > 20) {
-					clearInterval(itv);
-				}
-			}, 1000);
-		})()
-	)");
-	Sleep(15000);
-	
+
+	// Counted wait replaces the old fire-and-forget scroll setInterval Eval
+	// (which returned nothing — geckodriver parsed it as null) plus a blind
+	// Sleep(15000): poll for the first .trades_activity__row up to ~10 s.
+	bool have_rows = false;
+	for(int i = 0; i < 10; i++) {
+		Value c = navigator.Eval("return document.querySelectorAll('.trades_activity__row').length > 0 ? 'yes' : 'no';");
+		if(String(c) == "yes") {
+			have_rows = true;
+			break;
+		}
+		Sleep(1000);
+	}
+
 	Value res = navigator.Eval(R"(
 		return (function() {
 			const trades = [];
@@ -241,24 +242,38 @@ bool ForexScraper::ScrapeFFTrades() {
 			for(const row of rows) {
 				const id = row.id;
 				if(!id) continue;
-				
-				const type = (row.querySelector('.trades_activity__direction')?.innerText || "").trim();
-				const info = (row.querySelector('.trades_activity__info')?.innerText || "").trim();
-				const user = (row.querySelector('.usernamedisplay__username')?.innerText || "").trim();
-				const overview = (row.querySelector('.trades_activity__overview')?.innerText || "").trim();
-				
+				const cellText = (sel) => {
+					const e = row.querySelector(sel);
+					return e ? e.innerText.replace(/\s+/g, ' ').trim() : '';
+				};
+				const info = row.querySelector('.trades_activity__info');
+				let status = '', time_ago = '';
+				if(info) {
+					const a = info.querySelector('a');
+					const nw = info.querySelector('.nowrap');
+					status = a ? a.innerText.trim() : '';
+					time_ago = nw ? nw.innerText.replace(/\s+/g, ' ').trim() : '';
+				}
+				let mtm = '';
+				for(const s of row.querySelectorAll('.trades_activity__cell--return span')) {
+					if(s.innerText.indexOf('%') >= 0) { mtm = s.innerText.trim(); break; }
+				}
+				const pipsEl = row.querySelector('.trades_activity__cell--pips span');
 				trades.push({
 					id: id,
-					user: user,
-					type: type,
-					info: info,
-					overview: overview
+					user: cellText('.usernamedisplay__username'),
+					type: cellText('.trades_activity__direction'),
+					status: status,
+					time_ago: time_ago,
+					overview: cellText('.trades_activity__overview'),
+					mtm: mtm,
+					pips: pipsEl ? pipsEl.innerText.trim() : ''
 				});
 			}
 			return trades;
 		})()
 	)");
-	
+
 	if(res.Is<ValueArray>()) {
 		ValueArray va = res;
 		Cout() << "ForexScraper: FF Trades extracted " << va.GetCount() << " trades.\n";
@@ -269,21 +284,32 @@ bool ForexScraper::ScrapeFFTrades() {
 			t.id = id;
 			t.user = m["user"];
 			t.type = m["type"];
-			
-			String overview = m["overview"];
-			Vector<String> parts = Split(overview, ' ');
-			if(parts.GetCount() >= 2) {
-				t.symbol = parts[0];
-				t.price = ScanDouble(parts[parts.GetCount()-1]);
+			t.status = m["status"];
+			t.mtm = m["mtm"];
+			t.pips = m["pips"];
+
+			String symbol, price_str;
+			if(FFSplitTradeOverview(m["overview"], symbol, price_str)) {
+				t.symbol = symbol;
+				t.price = FFScanCommaPrice(price_str);
 			} else {
-				t.symbol = m["info"];
+				// Shape unexpected: keep the raw overview text so nothing is
+				// lost, and leave the price unset rather than guessing.
+				t.symbol = m["overview"];
 				t.price = 0.0;
 			}
-			t.time = GetUtcTime();
+			int ago = FFParseTimeAgoMinutes(m["time_ago"]);
+			t.time = ago >= 0 ? GetUtcTime() - (int64)ago * 60 : GetUtcTime();
 		}
+		if(va.GetCount() == 0 && !have_rows) {
+			Cerr() << "ForexScraper: WARNING - no trades rows appeared within 10 s; page anomaly suspected.\n";
+			return false;
+		}
+		return true;
 	}
-	
-	return true;
+
+	Cerr() << "ForexScraper: WARNING - trades extraction returned a non-array result; trades NOT scraped.\n";
+	return false;
 }
 
 bool ForexScraper::ScrapeInvestingCalendar() {

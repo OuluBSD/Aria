@@ -34,8 +34,8 @@ CONSOLE_APP_MAIN
 	ASSERT(String(browser::K_FIREFOX) == "firefox");
 	Cout() << "PASS: Browser constants verified\n";
 
-	// 3. FF calendar weekly CSV export (browser-free)
-	Cout() << "\n[3] Testing FF calendar weekly export helpers...\n";
+	// 3. FF scraping pure helpers (browser-free)
+	Cout() << "\n[3] Testing FF scraping helper functions...\n";
 
 	// ISO-8601 week rule via U++ core GetWeek:
 	// 2026-01-01 is a Thursday -> week 1 of 2026 (53-week year).
@@ -75,6 +75,47 @@ CONSOLE_APP_MAIN
 	ASSERT(FFNormalizeImpactName("") == "");
 	ASSERT(FFNormalizeImpactName("holiday") == "holiday");
 	Cout() << "PASS: impact normalization verified\n";
+
+	// Trades overview split (T6): right-anchored parse tolerates multi-word
+	// symbols ("Jump 75 Index"), the "~" approximate-price marker, and
+	// comma-thousands prices; unrecognized shapes must fail, not guess.
+	String sym, prc;
+	bool spok = FFSplitTradeOverview("ETH/USD BUY 1,564.6", sym, prc);
+	fprintf(stderr, "DBG overview: ok=%d sym=[%s] price=[%s]\n",
+	        spok ? 1 : 0, (const char *)sym, (const char *)prc);
+	ASSERT(spok && sym == "ETH/USD" && prc == "1,564.6");
+	spok = FFSplitTradeOverview("Jump 75 Index BUY 2,831.12", sym, prc);
+	ASSERT(spok && sym == "Jump 75 Index" && prc == "2,831.12");
+	spok = FFSplitTradeOverview("XTI/USD BUY ~ 80.1", sym, prc);
+	ASSERT(spok && sym == "XTI/USD" && prc == "80.1");
+	spok = FFSplitTradeOverview("Gold/USD SELL ~ 3,637.3", sym, prc);
+	ASSERT(spok && sym == "Gold/USD" && prc == "3,637.3");
+	ASSERT(!FFSplitTradeOverview("???", sym, prc));
+	ASSERT(!FFSplitTradeOverview("BTC", sym, prc));
+	Cout() << "PASS: trades overview split verified\n";
+
+	// Comma-price scan: the old space-split parser fed ScanDouble tokens like
+	// "1,564.6" which stop at the comma — every price above 1000 was wrong.
+	fprintf(stderr, "DBG price: [%f] [%f]\n",
+	        FFScanCommaPrice("1,564.6"), FFScanCommaPrice("48,510.78"));
+	ASSERT(Abs(FFScanCommaPrice("1,564.6") - 1564.6) < 1e-9);
+	ASSERT(Abs(FFScanCommaPrice("48,510.78") - 48510.78) < 1e-9);
+	ASSERT(Abs(FFScanCommaPrice("80.1") - 80.1) < 1e-9);
+	ASSERT(FFScanCommaPrice("na") == 0);
+	Cout() << "PASS: comma-price scan verified\n";
+
+	// Time-ago parse: event times replace scrape times so the freshness gate
+	// reflects feed activity. "< N" means strictly under one minute.
+	ASSERT(FFParseTimeAgoMinutes("< 1 min ago") == 0);
+	ASSERT(FFParseTimeAgoMinutes("7 min ago") == 7);
+	ASSERT(FFParseTimeAgoMinutes("~5 mins ago") == 5);
+	ASSERT(FFParseTimeAgoMinutes("2 hours ago") == 120);
+	ASSERT(FFParseTimeAgoMinutes("1 hr ago") == 60);
+	ASSERT(FFParseTimeAgoMinutes("3 days ago") == 4320);
+	ASSERT(FFParseTimeAgoMinutes("45 secs ago") == 0);
+	ASSERT(FFParseTimeAgoMinutes("just now") == -1);
+	ASSERT(FFParseTimeAgoMinutes("") == -1);
+	Cout() << "PASS: time-ago parse verified\n";
 
 	// Row rendering: timestamp ISO-8601 UTC, columns in CalEvent order.
 	ForexEvent ev;

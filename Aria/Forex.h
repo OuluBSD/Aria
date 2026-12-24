@@ -37,9 +37,15 @@ struct ForexTrade : Moveable<ForexTrade> {
 	String lot_size;
 	String stop_loss;
 	String take_profit;
-	
+	// T6 additions — appended last so existing Serialize positions stay stable
+	// (same rule as ForexEvent.revision):
+	String status; // "Opened Long/Short", "Closed Long/Short", "Scaled In/Out"
+	String mtm;    // mark-to-market percent, raw ("0.0%", "-0.3%")
+	String pips;   // result column, raw ("na" or a number)
+
 	void Serialize(Stream& s) {
-		s % id % time % user % symbol % type % price % lot_size % stop_loss % take_profit;
+		s % id % time % user % symbol % type % price % lot_size % stop_loss % take_profit
+		  % status % mtm % pips;
 	}
 };
 

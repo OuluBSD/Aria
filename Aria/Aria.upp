@@ -31,6 +31,8 @@ file
 	ForexScraper.cpp,
 	FFCalendarExport.h,
 	FFCalendarExport.cpp,
+	FFTradesParse.h,
+	FFTradesParse.cpp,
 	Facebook.h,
 	FacebookScraper.h,
 	FacebookScraper.cpp,

@@ -31,6 +31,7 @@ NAMESPACE_UPP
 #include "Forex.h"
 #include "ForexScraper.h"
 #include "FFCalendarExport.h"
+#include "FFTradesParse.h"
 #include "Facebook.h"
 #include "FacebookScraper.h"
 #include "SunoScraper.h"
