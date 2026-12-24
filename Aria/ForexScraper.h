@@ -17,7 +17,8 @@ public:
 	bool ScrapeAll();
 	
 	// ForexFactory
-	bool ScrapeFFCalendar(int days_offset = 0); // 0 = today, -7 to +7
+	bool ScrapeFFCalendar(int days_offset = 0); // 0 = today, -7 to +7 (single-day ?day= view)
+	bool ScrapeFFCalendarWeek(Time week_start); // rolling 7-day ?week= view anchored at week_start
 	bool ScrapeFFTrades();
         bool ScrapeFFRates();
 	

@@ -2,25 +2,6 @@
 
 NAMESPACE_UPP
 
-bool ForexScraper::ScrapeAll() {
-	Cout() << "ForexScraper: Loading manager...\n";
-	fm.Load();
-	
-	bool ok = true;
-	ok &= ScrapeOandaRates();
-	ok &= ScrapeFFTrades();
-	
-	for(int i = -7; i <= 7; i++) {
-		ok &= ScrapeFFCalendar(i);
-	}
-	
-	ok &= ScrapeInvestingCalendar();
-	
-	Cout() << "ForexScraper: Storing results...\n";
-	fm.Store();
-	return ok;
-}
-
 static String GetFFDateString(Time t) {
 	const char *months[] = { "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" };
 	return Format("%s%d.%d", months[t.month - 1], t.day, t.year);
@@ -45,34 +26,71 @@ static void BypassConsent(AriaNavigator& navigator) {
 	)");
 }
 
-bool ForexScraper::ScrapeFFCalendar(int days_offset) {
-	Time t = GetUtcTime() + (int64)days_offset * 24 * 3600;
-	String date_str = GetFFDateString(t);
+bool ForexScraper::ScrapeAll() {
+	Cout() << "ForexScraper: Loading manager...\n";
+	fm.Load();
 	
-	if (!force) {
-		// Check if we already have events for this day
-		Date target_d = t;
-		bool found = false;
-		for(int i = 0; i < fm.events.GetCount(); i++) {
-			if (Date(fm.events[i].time) == target_d && fm.events[i].source != "Investing.com") {
-				found = true;
-				break;
+	bool ok = true;
+	ok &= ScrapeOandaRates();
+	ok &= ScrapeFFTrades();
+	
+	// T3 fetch efficiency: a bare /calendar?week=<anchor> navigation returns one
+	// rolling 7-day payload starting at the anchor (verified live 2026-12-24:
+	// ?week=dec24.2026 carried Dec 24..Dec 30 with datelines exactly 86400 s
+	// apart, and FF's own prev/next links step by whole weeks). The -7..+7 day
+	// window is therefore three navigations instead of fifteen: chunks anchored
+	// at win_from, win_from+7 and win_from+14 always cover through win_to no
+	// matter which weekday phase the run starts on.
+	const int64 DAY = 24LL * 3600;
+	Time now = GetUtcTime();
+	Time win_from = now + (int64)(-7) * DAY;
+	Time win_to = now + (int64)7 * DAY;
+	for(int c = 0; c < 3; c++) {
+		Time chunk_start = win_from + (int64)c * 7 * DAY;
+		if(!force) {
+			// Keeps the old per-day rule's spirit at chunk granularity: skip only
+			// when every day of the chunk's intersection with the window already
+			// holds events. Days that are legitimately empty can never prove
+			// coverage, so sparse weeks still refetch — same as the old per-day
+			// loop did, just in one navigation.
+			bool covered = true;
+			for(int64 off = 0; off < 7 * DAY; off += DAY) {
+				Time d = chunk_start + off;
+				if(d < win_from || d > win_to)
+					continue;
+				bool found = false;
+				for(int i = 0; i < fm.events.GetCount(); i++) {
+					if(Date(fm.events[i].time) == Date(d) && fm.events[i].source != "Investing.com") {
+						found = true;
+						break;
+					}
+				}
+				if(!found) {
+					covered = false;
+					break;
+				}
+			}
+			if(covered) {
+				Cout() << "ForexScraper: FF Calendar week " << GetFFDateString(chunk_start) << " already in DB, skipping.\n";
+				continue;
 			}
 		}
-		if (found) {
-			Cout() << "ForexScraper: FF Calendar for " << date_str << " already in DB, skipping.\n";
-			return true;
-		}
+		ok &= ScrapeFFCalendarWeek(chunk_start);
 	}
-
-	String url = "https://www.forexfactory.com/calendar?day=" + date_str;
-	Cout() << "ForexScraper: FF Calendar Navigating to " << url << "...\n";
-	navigator.Navigate(url);
-	Sleep(3000);
-	BypassConsent(navigator);
-	Sleep(2000);
 	
-	Value res = navigator.Eval(R"(
+	ok &= ScrapeInvestingCalendar();
+	
+	Cout() << "ForexScraper: Storing results...\n";
+	fm.Store();
+	return ok;
+}
+
+// Shared extraction for both calendar views (?day= single-day and ?week= rolling
+// 7-day): pulls every event of the currently loaded page out of
+// window.calendarComponentStates. Returns a ValueArray of raw maps, or Null when
+// the page state is missing/unrecognizable (the caller warns with the URL).
+static Value FFExtractCalendarEvents(AriaNavigator& navigator) {
+	return navigator.Eval(R"(
 		return (function() {
 			// The component key under calendarComponentStates is an implementation
 			// detail of the page (historically "1"); pick whichever entry actually
@@ -108,10 +126,17 @@ bool ForexScraper::ScrapeFFCalendar(int days_offset) {
 			return result;
 		})()
 	)");
-	
+}
+
+// Stores extracted events into the manager keyed by event id (idempotent across
+// re-scrapes; adjacent week chunks do not overlap either). A Null result means
+// the page state was missing or unrecognizable — not a legitimately empty
+// weekend day (those still yield an array). Say so loudly and let the aggregate
+// scrape result reflect the miss instead of silently reporting success.
+static bool FFIngestCalendarEvents(ForexManager& fm, const Value& res, const String& url) {
 	if(res.Is<ValueArray>()) {
 		ValueArray va = res;
-		Cout() << "ForexScraper: FF Calendar extracted " << va.GetCount() << " events for " << date_str << "\n";
+		Cout() << "ForexScraper: FF Calendar extracted " << va.GetCount() << " events from " << url << "\n";
 		for(int i = 0; i < va.GetCount(); i++) {
 			ValueMap m = va[i];
 			String id = m["id"];
@@ -129,16 +154,53 @@ bool ForexScraper::ScrapeFFCalendar(int days_offset) {
 			int64 dl = m["dateline"];
 			e.time = Time(1970, 1, 1, 0, 0, 0) + dl;
 		}
-	} else {
-		// Null means the page state was missing or unrecognizable — not a legitimately
-		// empty weekend day (those still yield an array). Say so loudly and let the
-		// aggregate scrape result reflect the miss instead of silently reporting success.
-		Cerr() << "ForexScraper: WARNING - no calendar state found on " << url
-		       << " (calendarComponentStates missing or unrecognized); day NOT scraped.\n";
-		return false;
+		return true;
+	}
+	Cerr() << "ForexScraper: WARNING - no calendar state found on " << url
+	       << " (calendarComponentStates missing or unrecognized); NOT scraped.\n";
+	return false;
+}
+
+bool ForexScraper::ScrapeFFCalendar(int days_offset) {
+	Time t = GetUtcTime() + (int64)days_offset * 24 * 3600;
+	String date_str = GetFFDateString(t);
+	
+	if (!force) {
+		// Check if we already have events for this day
+		Date target_d = t;
+		bool found = false;
+		for(int i = 0; i < fm.events.GetCount(); i++) {
+			if (Date(fm.events[i].time) == target_d && fm.events[i].source != "Investing.com") {
+				found = true;
+				break;
+			}
+		}
+		if (found) {
+			Cout() << "ForexScraper: FF Calendar for " << date_str << " already in DB, skipping.\n";
+			return true;
+		}
 	}
 
-	return true;
+	String url = "https://www.forexfactory.com/calendar?day=" + date_str;
+	Cout() << "ForexScraper: FF Calendar Navigating to " << url << "...\n";
+	navigator.Navigate(url);
+	Sleep(3000);
+	BypassConsent(navigator);
+	Sleep(2000);
+	
+	return FFIngestCalendarEvents(fm, FFExtractCalendarEvents(navigator), url);
+}
+
+bool ForexScraper::ScrapeFFCalendarWeek(Time week_start) {
+	String date_str = GetFFDateString(week_start);
+	String url = "https://www.forexfactory.com/calendar?week=" + date_str;
+	Cout() << "ForexScraper: FF Calendar Navigating to " << url << "...\n";
+	navigator.Navigate(url);
+	Sleep(3000);
+	BypassConsent(navigator);
+	Sleep(2000);
+	
+	return FFIngestCalendarEvents(fm, FFExtractCalendarEvents(navigator), url);
 }
 
 bool ForexScraper::ScrapeFFTrades() {
