@@ -1,4 +1,5 @@
 #include "Aria.h"
+#include <climits> // INT_MAX (DescribeSchedules age clamp)
 
 NAMESPACE_UPP
 
@@ -179,7 +180,9 @@ void DatasetServer::Pump() {
 		wev.Add(conns[i]->GetSOCKET(), WAIT_READ);
 		watched.Add((DsKey)(size_t)conns[i]->GetSOCKET());
 	}
-	if(wev.Wait(0) <= 0)
+	// Explicit 1 ms, NOT 0: SocketWaitEvent::Wait routes a Null-ish timeout to
+	// select(NULL) = block forever, and U++ Null-vs-zero semantics make 0 unsafe.
+	if(wev.Wait(1) <= 0)
 		return;
 
 	if((wev.Get(0) & WAIT_READ) != 0) {
