@@ -231,7 +231,9 @@ bool ForexScraper::ScrapeFFCalendarWeek(Time week_start) {
 // costly that is). Watermark = ISO date of the last CONSECUTIVELY completed
 // window start; a failed window pins it so the next run refetches from the
 // gap — already-good windows then refetch too, which is harmless (idempotent
-// GetAdd-by-id ingest) and keeps correctness ahead of speed.
+// GetAdd-by-id ingest) and keeps correctness ahead of speed. The sidecar line
+// is "<originISO> <watermarkISO>" (parser: FFParseBackfillState): the mark
+// only applies to runs sharing this range's tiling origin.
 bool ForexScraper::BackfillFFCalendar(const Time& from, const Time& to, bool dry_run) {
 	Vector<String> anchors;
 	int planned = FFBackfillPlan(from, to, anchors);
@@ -247,7 +249,24 @@ bool ForexScraper::BackfillFFCalendar(const Time& from, const Time& to, bool dry
 		return true;
 	}
 
-	String watermark = TrimBoth(LoadFile(ConfigFile("Backfill.state")));
+	// Origin-scoped watermark: the sidecar records "<originISO> <watermarkISO>".
+	// A watermark from a DIFFERENT tiling origin must never skip this run's
+	// windows — extending history backwards (e.g. 2007-anchored after a
+	// 2010-anchored run reached the present) would otherwise be silently
+	// skipped as "chronologically below" the old mark. Malformed/legacy state
+	// parses as absent -> safe full refetch.
+	String state_origin, watermark;
+	bool have_state = FFParseBackfillState(TrimBoth(LoadFile(ConfigFile("Backfill.state"))),
+	                                       state_origin, watermark);
+	const String origin_iso = FFISODate(from);
+	if(have_state && state_origin != origin_iso) {
+		Cout() << "ForexScraper: existing backfill state belongs to range origin "
+		       << state_origin << ", this run starts " << origin_iso
+		       << "; watermark ignored (full refetch of this range).\n";
+		have_state = false;
+	}
+	if(!have_state)
+		watermark.Clear();
 	static const int64 DAY = 24LL * 3600;
 	int done = 0, skipped = 0, failed = 0;
 	bool streak = true; // consecutive-success run intact -> watermark may advance
@@ -277,7 +296,9 @@ bool ForexScraper::BackfillFFCalendar(const Time& from, const Time& to, bool dry
 			       << " failed twice; watermark pinned, resume will refetch from here.\n";
 		}
 	}
-	SaveFile(ConfigFile("Backfill.state"), watermark);
+	String state_out = origin_iso;
+	state_out << " " << watermark; // empty watermark -> unparseable next run -> refetch (safe)
+	SaveFile(ConfigFile("Backfill.state"), state_out);
 	fm.Store();
 	Cout() << "ForexScraper: backfill finished — done=" << done << " skipped=" << skipped
 	       << " failed=" << failed << "; watermark=" << (watermark.IsEmpty() ? "(none)" : watermark)

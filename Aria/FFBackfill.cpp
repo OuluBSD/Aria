@@ -62,4 +62,21 @@ int FFBackfillPlan(Time from, Time to, Vector<String>& anchors_out) {
 	return count;
 }
 
+bool FFParseBackfillState(const String& line, String& origin_out, String& watermark_out) {
+	String s = TrimBoth(line);
+	int sp = s.Find(" ");
+	if(sp < 0)
+		return false; // no separator -> legacy v1 bare form or junk: treat as absent
+	String origin = TrimBoth(s.Mid(0, sp));
+	String watermark = TrimBoth(s.Mid(sp + 1));
+	Time scratch;
+	if(!FFParseISODate(origin, scratch))
+		return false;
+	if(!FFParseISODate(watermark, scratch))
+		return false;
+	origin_out = origin;
+	watermark_out = watermark;
+	return true;
+}
+
 END_UPP_NAMESPACE

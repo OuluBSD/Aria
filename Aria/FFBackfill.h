@@ -35,4 +35,15 @@ bool FFParseISODate(const String& iso, Time& out);
 // Returns the window count and fills anchors_out (cleared first).
 int FFBackfillPlan(Time from, Time to, Vector<String>& anchors_out);
 
+// Sidecar state-line parser: "<originISO> <watermarkISO>". Both halves must
+// be valid strict ISO dates (halves are whitespace-trimmed, so a stray extra
+// space degrades harmlessly). Any malformed shape — including the legacy v1
+// bare-watermark form — returns false, which callers MUST treat as "no state":
+// a forced full refetch is always safe (idempotent ingest), while a guessed
+// watermark could silently skip never-fetched territory. The origin half
+// exists because the watermark is only meaningful for the SAME tiling origin:
+// extending history backwards with a different start date must NOT be skipped
+// just because those dates are chronologically below an old watermark.
+bool FFParseBackfillState(const String& line, String& origin_out, String& watermark_out);
+
 #endif

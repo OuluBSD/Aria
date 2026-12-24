@@ -561,6 +561,21 @@ CONSOLE_APP_MAIN
 	ASSERT(FFBackfillPlan(Time(2020, 5, 10), Time(2020, 5, 1), anch) == 0 && anch.GetCount() == 0);
 	// Cap: absurd ranges truncate at 2000 windows (~38 years), never run away.
 	ASSERT(FFBackfillPlan(Time(1, 1, 1), Time(9999, 12, 31), anch) == 2000);
+
+	// Sidecar state lines: "<originISO> <watermarkISO>", both strictly valid.
+	// Malformed/legacy shapes parse as ABSENT state -> callers refetch fully
+	// (safe); a wrong-origin watermark must never skip fresh territory.
+	String o, w;
+	fprintf(stderr, "DBG bstate: [%s] [%s]\n", (const char *)o, (const char *)w);
+	ASSERT(FFParseBackfillState("2010-01-01 2026-12-20", o, w));
+	ASSERT(o == "2010-01-01" && w == "2026-12-20");
+	ASSERT(FFParseBackfillState(" 2010-01-01  2026-12-20 ", o, w) && w == "2026-12-20"); // trims
+	ASSERT(!FFParseBackfillState("2026-12-20", o, w));             // legacy v1 bare form
+	ASSERT(!FFParseBackfillState("", o, w));
+	ASSERT(!FFParseBackfillState("garbage garbage", o, w));
+	ASSERT(!FFParseBackfillState("2010-13-01 2026-12-20", o, w));  // invalid origin
+	ASSERT(!FFParseBackfillState("2010-01-01 notadate", o, w));    // invalid watermark
+	ASSERT(!FFParseBackfillState("2010-01-01 ", o, w));            // trailing space trims away -> no separator -> absent
 	Cout() << "PASS: T9 backfill helpers verified\n";
 
 	Cout() << "\n========================================\n";
