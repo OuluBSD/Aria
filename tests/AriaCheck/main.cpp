@@ -163,6 +163,37 @@ CONSOLE_APP_MAIN
 	ASSERT(!err.IsEmpty());
 	Cout() << "PASS: empty-export guard verified\n";
 
+	// D13 broker spreads: fixed pair-column set, then cell parsing with the
+	// "+$" commission add-on split. Layout contract from the live Finland page
+	// probe ("0.6\n+$3", "$0.20\n+$2.50", bare "<pips>", junk like "no").
+	Vector<String> pairs = FFSpreadPairNames();
+	fprintf(stderr, "DBG pairs: n=%d first=[%s] last=[%s]\n",
+	        pairs.GetCount(), (const char *)pairs[0], (const char *)pairs[pairs.GetCount() - 1]);
+	ASSERT(pairs.GetCount() == 10);
+	ASSERT(pairs[0] == "EUR/USD");
+	ASSERT(pairs[pairs.GetCount() - 1] == "Gold/USD");
+
+	double sp = 0, ad = 0;
+	bool ha = false;
+	bool sok = FFParseSpreadCell("0.6\n+$3", sp, ad, ha);
+	fprintf(stderr, "DBG spread: ok=%d pips=%f addon=%f hasAddon=%d\n",
+	        sok ? 1 : 0, sp, ad, ha ? 1 : 0);
+	ASSERT(sok && Abs(sp - 0.6) < 1e-9 && Abs(ad - 3.0) < 1e-9 && ha);
+	sok = FFParseSpreadCell("$0.20\n+$2.50", sp, ad, ha); // Gold-style $-denominated
+	ASSERT(sok && Abs(sp - 0.2) < 1e-9 && Abs(ad - 2.5) < 1e-9 && ha);
+	sok = FFParseSpreadCell("0.6 +$3", sp, ad, ha); // whitespace-collapsed join
+	ASSERT(sok && Abs(sp - 0.6) < 1e-9 && Abs(ad - 3.0) < 1e-9 && ha);
+	sok = FFParseSpreadCell("1.2", sp, ad, ha); // bare pips, no add-on
+	ASSERT(sok && Abs(sp - 1.2) < 1e-9 && !ha);
+	sok = FFParseSpreadCell("$0.20", sp, ad, ha); // bare $-value
+	ASSERT(sok && Abs(sp - 0.2) < 1e-9 && !ha);
+	// Garbage must fail or degrade, never leak fake numbers into the dataset.
+	ASSERT(!FFParseSpreadCell("no", sp, ad, ha));
+	ASSERT(!FFParseSpreadCell("", sp, ad, ha));
+	sok = FFParseSpreadCell("0.6 +$abc", sp, ad, ha); // bad add-on degrades to absent
+	ASSERT(sok && Abs(sp - 0.6) < 1e-9 && !ha && ad == 0);
+	Cout() << "PASS: broker spread cell parse verified\n";
+
 	Cout() << "\n========================================\n";
 	Cout() << "ALL AriaCheck TESTS PASSED SUCCESSFULLY!\n";
 	Cout() << "========================================\n";

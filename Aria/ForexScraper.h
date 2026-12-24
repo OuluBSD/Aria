@@ -21,6 +21,7 @@ public:
 	bool ScrapeFFCalendarWeek(Time week_start); // rolling 7-day ?week= view anchored at week_start
 	bool ScrapeFFTrades();
         bool ScrapeFFRates();
+	bool ScrapeFFBrokerSpreads(const String& country); // D13: /brokers/<country>/spreads dataset
 	
 	// Investing.com
 	bool ScrapeInvestingCalendar();

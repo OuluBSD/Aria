@@ -61,11 +61,44 @@ struct ForexRate : Moveable<ForexRate> {
 	}
 };
 
+// One broker row from /brokers/<country>/spreads (D13 dataset). Profile
+// fields keep the page's raw trimmed text — consumers parse details as their
+// need dictates; only the spread values are typed (FFSpreadsParse helpers).
+struct BrokerSpread : Moveable<BrokerSpread> {
+	String country;            // country slug this row was scraped from
+	String slug;               // identity from /brokers/profile/<slug> links
+	String name;               // display name
+	
+	// Profile fields (raw page text, whitespace-collapsed):
+	String founded, domestic_license, regulators, headquarters, website, ceo;
+	String employed, explorers, awards, social_media;
+	String max_leverage, platforms, min_trade, pairs_count, markets;
+	String commission, account_manager, apps, fifo;
+	String deposit_options, min_deposit, base_currency, languages;
+	String contact_options, fees, demo_exp;
+	
+	// Live spreads for the fixed pair set (order per FFSpreadPairNames()):
+	VectorMap<String, double> spreads; // pair -> pip value (Gold/USD is $-denominated)
+	VectorMap<String, double> addons;  // pair -> commission add-on $ (present iff offered)
+	Time updated;                      // scrape instant (UTC)
+	
+	void Serialize(Stream& s) {
+		s % country % slug % name % founded % domestic_license % regulators % headquarters
+		  % website % ceo % employed % explorers % awards % social_media % max_leverage
+		  % platforms % min_trade % pairs_count % markets % commission % account_manager
+		  % apps % fifo % deposit_options % min_deposit % base_currency % languages
+		  % contact_options % fees % demo_exp % spreads % addons % updated;
+	}
+};
+
 class ForexManager {
 public:
 	VectorMap<String, ForexEvent> events;
 	VectorMap<String, ForexTrade> trades;
 	VectorMap<String, ForexRate>  rates;
+	// D13 broker-spread rows keyed "<country>/<slug>"; appended last so
+	// existing Serialize positions stay stable (same rule as revision/status).
+	VectorMap<String, BrokerSpread> brokers;
 	
 	void Load() {
 		// Pre-revision layouts fail to deserialize cleanly (the field list changed);
@@ -75,6 +108,7 @@ public:
 			events.Clear();
 			trades.Clear();
 			rates.Clear();
+			brokers.Clear();
 		}
 	}
 	
@@ -83,7 +117,7 @@ public:
 	}
 	
 	void Serialize(Stream& s) {
-		s % events % trades % rates;
+		s % events % trades % rates % brokers;
 	}
 };
 

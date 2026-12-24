@@ -33,6 +33,8 @@ file
 	FFCalendarExport.cpp,
 	FFTradesParse.h,
 	FFTradesParse.cpp,
+	FFSpreadsParse.h,
+	FFSpreadsParse.cpp,
 	Facebook.h,
 	FacebookScraper.h,
 	FacebookScraper.cpp,

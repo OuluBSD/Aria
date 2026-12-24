@@ -523,4 +523,179 @@ bool ForexScraper::ScrapeFFRates() {
         return false;
 }
 
+// D13 broker-spread dataset: /brokers/<country>/spreads carries several
+// unnamed spread tables (header row detectable by the 'EUR/USD' column) plus
+// a table.broker-logs freshness table. Header grids and data rows differ in
+// cell counts (group-header colspans), so the extractor locates columns by
+// label within the header row and applies the per-row count delta as an
+// offset; identity comes from the /brokers/profile/<slug> link in each row.
+bool ForexScraper::ScrapeFFBrokerSpreads(const String& country) {
+	String slug_country = TrimBoth(country);
+	if(slug_country.IsEmpty()) {
+		Cerr() << "ForexScraper: ScrapeFFBrokerSpreads called with empty country.\n";
+		return false;
+	}
+	// Case-fold through the WString round trip (repo convention); FF country
+	// slugs are lowercase-full-name ('finland' verified live).
+	slug_country = ToLower(slug_country.ToWString()).ToString();
+
+	String url = "https://www.forexfactory.com/brokers/" + slug_country + "/spreads";
+	Cout() << "ForexScraper: FF Broker Spreads Navigating to " << url << "...\n";
+	navigator.Navigate(url);
+	Sleep(3000);
+	BypassConsent(navigator);
+
+	// Counted wait on the page marker table instead of another fixed sleep.
+	bool ready = false;
+	for(int i = 0; i < 10; i++) {
+		Value c = navigator.Eval("return document.querySelector('table.broker-logs') ? 'yes' : 'no';");
+		if(String(c) == "yes") {
+			ready = true;
+			break;
+		}
+		Sleep(1000);
+	}
+	if(!ready) {
+		Cerr() << "ForexScraper: WARNING - broker-logs table did not appear within 10 s on "
+		       << url << "; spreads NOT scraped.\n";
+		return false;
+	}
+
+	Value res = navigator.Eval(R"(
+		return (function() {
+			const brokers = [];
+			const tables = Array.from(document.querySelectorAll('table'));
+			for(const t of tables) {
+				const rows = Array.from(t.querySelectorAll('tr'));
+				let hdrIdx = -1, hdrCells = null;
+				for(let r = 0; r < Math.min(4, rows.length); r++) {
+					const cs = Array.from(rows[r].querySelectorAll('th,td'));
+					if(cs.some(c => c.innerText.trim() === 'EUR/USD')) { hdrIdx = r; hdrCells = cs; break; }
+				}
+				if(hdrIdx < 0) continue;
+				const colOf = {};
+				hdrCells.forEach((c, i) => {
+					const tx = c.innerText.trim();
+					if(tx && !(tx in colOf)) colOf[tx] = i;
+				});
+				for(let r = hdrIdx + 1; r < rows.length; r++) {
+					const cells = Array.from(rows[r].querySelectorAll('td'));
+					if(!cells.length) continue;
+					const name = cells[0].innerText.replace(/\s+/g, ' ').trim();
+					const plink = rows[r].querySelector('a[href*="/brokers/profile/"]');
+					let slug = '';
+					if(plink) {
+						const m = (plink.getAttribute('href') || '').match(/\/brokers\/profile\/([^\/?#]+)/);
+						if(m) slug = m[1];
+					}
+					if(!name || !slug) continue;
+					const off = cells.length - hdrCells.length;
+					const b = { name: name, slug: slug };
+					for(const key in colOf) {
+						const idx = colOf[key] + off;
+						b[key] = (idx >= 0 && idx < cells.length) ? cells[idx].innerText.replace(/\s+/g, ' ').trim() : '';
+					}
+					brokers.push(b);
+				}
+			}
+			const logRows = [];
+			document.querySelectorAll('table.broker-logs tr').forEach(tr => {
+				logRows.push(Array.from(tr.querySelectorAll('th,td')).map(c => c.innerText.replace(/\s+/g, ' ').trim()));
+			});
+			return { brokers: brokers, logs: logRows };
+		})()
+	)");
+
+	if(!res.Is<ValueMap>()) {
+		Cerr() << "ForexScraper: WARNING - spreads extraction returned unexpected shape on "
+		       << url << "; spreads NOT scraped.\n";
+		return false;
+	}
+	ValueMap top = res;
+	Value brokers_v = top["brokers"];
+	Value logs_v = top["logs"];
+	if(!brokers_v.Is<ValueArray>()) {
+		Cerr() << "ForexScraper: WARNING - spreads extraction missing broker list on "
+		       << url << "; spreads NOT scraped.\n";
+		return false;
+	}
+	ValueArray ba = brokers_v;
+
+	int ingested = 0;
+	for(int i = 0; i < ba.GetCount(); i++) {
+		ValueMap m = ba[i];
+		String name = m["name"];
+		String slug = m["slug"];
+		if(name.IsEmpty() || slug.IsEmpty())
+			continue;
+		// Exact page labels (verified unsliced 2026-12-24): the site really
+		// does abbreviate "Max Lev" and "Demo Exp"; profile labels arrive
+		// whitespace-collapsed by the extractor.
+		String key = slug_country + "/" + slug;
+		BrokerSpread& b = fm.brokers.GetAdd(key);
+		b.country = slug_country;
+		b.slug = slug;
+		b.name = name;
+		b.founded = m["Founded"];
+		b.domestic_license = m["Domestic License"];
+		b.regulators = m["Regulators"];
+		b.headquarters = m["Headquarters"];
+		b.website = m["Website"];
+		b.ceo = m["CEO"];
+		b.employed = m["#Employed"];
+		b.explorers = m["#Explorers"];
+		b.awards = m["Awards"];
+		b.social_media = m["Social Media"];
+		b.max_leverage = m["Max Lev"];
+		b.platforms = m["Platforms"];
+		b.min_trade = m["Min Trade"];
+		b.pairs_count = m["Pairs"];
+		b.markets = m["Markets"];
+		b.commission = m["Commission"];
+		b.account_manager = m["Account Manager"];
+		b.apps = m["Apps"];
+		b.fifo = m["FIFO"];
+		b.deposit_options = m["Deposit Options"];
+		b.min_deposit = m["Min Deposit"];
+		b.base_currency = m["Base Currency"];
+		b.languages = m["Languages"];
+		b.contact_options = m["Contact Options"];
+		b.fees = m["Fees"];
+		b.demo_exp = m["Demo Exp"];
+
+		// Typed spread values; unparseable cells simply stay absent rather
+		// than poisoning the dataset (FFParseSpreadCell validates first).
+		for(const String& pair : FFSpreadPairNames()) {
+			String raw = m[pair];
+			double pips = 0, addon = 0;
+			bool hasAddon = false;
+			if(FFParseSpreadCell(raw, pips, addon, hasAddon)) {
+				b.spreads.GetAdd(pair) = pips;
+				if(hasAddon)
+					b.addons.GetAdd(pair) = addon;
+			}
+		}
+		b.updated = GetUtcTime();
+		ingested++;
+	}
+
+	Cout() << "ForexScraper: FF Broker Spreads stored " << ingested << " rows for '"
+	       << slug_country << "' (" << fm.brokers.GetCount() << " total in manager).\n";
+	if(logs_v.Is<ValueArray>()) {
+		ValueArray la = logs_v;
+		// Log rows are arrays of cell texts; row 0 is the Broker|Updated|... header.
+		if(la.GetCount() > 1 && la[1].Is<ValueArray>()) {
+			ValueArray lrow = la[1];
+			String first = lrow.GetCount() > 0 ? String(lrow[0]) : "";
+			Cout() << "ForexScraper: broker-logs freshest entry: " << first << "\n";
+		}
+	}
+	if(ingested == 0) {
+		Cerr() << "ForexScraper: WARNING - zero broker rows extracted from " << url
+		       << " (layout change or unknown country slug?).\n";
+		return false;
+	}
+	return true;
+}
+
 END_UPP_NAMESPACE

@@ -389,6 +389,7 @@ struct ForexCommand : Command {
 		       << "  calendar      List economic calendar events\n"
 		       << "  export [dir]  Write calendar events as one CSV per ISO week (default: ./exports)\n"
 		       << "  trades        List recent trades\n"
+		       << "  brokers <country>  Scrape + list broker spreads for a country (D13)\n"
 		       << "  rates         Show live exchange rates\n\n"
 		       << "options:\n"
 		       << "  --force, -f   Force download even if data exists\n";
@@ -463,6 +464,42 @@ struct ForexCommand : Command {
 				const auto& t = trades[i];
 				Cout() << "[" << t.time << "] " << t.user << ": " << t.type << " " << t.symbol << " @ " << t.price << "\n";
 			}
+		}
+		else if (sub == "brokers") {
+			if(sub_args.GetCount() < 2) {
+				Cerr() << "usage: AriaCLI forex brokers <country>\n"
+				       << "  e.g. 'finland', 'usa' — country slug from the FF /brokers page\n";
+				return;
+			}
+			String country = sub_args[1];
+			scraper.Load();
+			bool ok = scraper.ScrapeFFBrokerSpreads(country);
+			scraper.Store();
+			const auto& brokers = scraper.GetManager().brokers;
+			// Same normalization the scraper applied when storing rows.
+			String want = ToLower(country.ToWString()).ToString();
+			int shown = 0, total = 0;
+			for(int i = 0; i < brokers.GetCount(); i++) {
+				if(brokers[i].country != want) continue;
+				total++;
+				if(shown++ >= 5) continue;
+				const BrokerSpread& b = brokers[i];
+				Cout() << "--------------------------------------------------\n";
+				Cout() << b.name << " (" << b.slug << ")  updated " << b.updated << "\n";
+				Cout() << "  leverage=" << b.max_leverage << "  platforms=" << b.platforms
+				       << "  commission=" << b.commission << "\n";
+				Cout() << "  spreads:";
+				for(int j = 0; j < b.spreads.GetCount(); j++) {
+					String pname = b.spreads.GetKey(j);
+					Cout() << " " << pname << "=" << Float(b.spreads[j], 2);
+					const double *ap = b.addons.FindPtr(pname);
+					if(ap && *ap > 0)
+						Cout() << "(+$" << Float(*ap, 2) << ")";
+				}
+				Cout() << "\n";
+			}
+			Cout() << "\nCountry '" << want << "': " << total << " broker row(s)"
+			       << (ok ? "" : "  [WARNING: scrape incomplete]") << "\n";
 		}
 		else {
 			ShowHelp();
