@@ -233,23 +233,25 @@ CONSOLE_APP_MAIN
 
 	// Envelope: one qualifying row (with a quote in the broker name — the live
 	// pages genuinely contain those), one other-country row that must be excluded.
+	// BrokerSpread holds VectorMaps and this fork's containers are move-only
+	// (deleted copy ctor, and no exported Move() helper), so rows are built
+	// IN PLACE via GetAdd + field fills; each reference is done with before
+	// the next Add (a later Add may rehash the map).
 	ForexManager fmT;
-	BrokerSpread b1;
-	b1.country = "finland";
-	b1.slug = "test-broker";
-	b1.name = "Fin \"Markets\"";
-	b1.spreads.GetAdd("EUR/USD") = 0.6;
-	b1.addons.GetAdd("EUR/USD") = 3.0;
-	b1.updated = Time(2026, 12, 24, 12, 0, 0);
-	// NOTE: BrokerSpread holds VectorMaps and this fork's containers are
-	// move-only (deleted copy ctor) — build the second row from scratch.
-	BrokerSpread b2;
-	b2.country = "sweden";
-	b2.slug = "other";
-	// Explicit Move(): the const T& Add overload would instantiate the
-	// deleted copy ctor for an lvalue; the T&& overload moves instead.
-	fmT.brokers.Add("finland/test-broker", Move(b1));
-	fmT.brokers.Add("sweden/other", Move(b2));
+	{
+		BrokerSpread& b1 = fmT.brokers.GetAdd("finland/test-broker");
+		b1.country = "finland";
+		b1.slug = "test-broker";
+		b1.name = "Fin \"Markets\"";
+		b1.spreads.GetAdd("EUR/USD") = 0.6;
+		b1.addons.GetAdd("EUR/USD") = 3.0;
+		b1.updated = Time(2026, 12, 24, 12, 0, 0);
+	}
+	{
+		BrokerSpread& b2 = fmT.brokers.GetAdd("sweden/other");
+		b2.country = "sweden";
+		b2.slug = "other";
+	}
 	String j = DsBuildBrokersJson(fmT, "FINLAND");
 	fprintf(stderr, "DBG envelope len=%d\n", j.GetCount());
 	ASSERT(j.Find("\"count\":1") >= 0);           // other-country row excluded
