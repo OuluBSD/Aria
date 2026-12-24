@@ -19,7 +19,7 @@ bool FFSplitTradeOverview(const String& text, String& symbol, String& price_str)
 	// Right-anchored price token: digits with optional '.' / ',' separators,
 	// optionally prefixed by a standalone '~' approximate-price marker whose
 	// tilde may also be glued to the number.
-	String price = clean.Last();
+	String price = clean[clean.GetCount() - 1];
 	if(price.StartsWith("~"))
 		price = price.Mid(1);
 	bool digit = false;
