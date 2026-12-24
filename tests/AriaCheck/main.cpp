@@ -246,8 +246,10 @@ CONSOLE_APP_MAIN
 	BrokerSpread b2;
 	b2.country = "sweden";
 	b2.slug = "other";
-	fmT.brokers.Add("finland/test-broker", b1);
-	fmT.brokers.Add("sweden/other", b2);
+	// Explicit Move(): the const T& Add overload would instantiate the
+	// deleted copy ctor for an lvalue; the T&& overload moves instead.
+	fmT.brokers.Add("finland/test-broker", Move(b1));
+	fmT.brokers.Add("sweden/other", Move(b2));
 	String j = DsBuildBrokersJson(fmT, "FINLAND");
 	fprintf(stderr, "DBG envelope len=%d\n", j.GetCount());
 	ASSERT(j.Find("\"count\":1") >= 0);           // other-country row excluded
