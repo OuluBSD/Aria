@@ -35,6 +35,8 @@ file
 	FFTradesParse.cpp,
 	FFSpreadsParse.h,
 	FFSpreadsParse.cpp,
+	DatasetServer.h,
+	DatasetServer.cpp,
 	Facebook.h,
 	FacebookScraper.h,
 	FacebookScraper.cpp,

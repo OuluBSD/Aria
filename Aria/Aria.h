@@ -33,6 +33,7 @@ NAMESPACE_UPP
 #include "FFCalendarExport.h"
 #include "FFTradesParse.h"
 #include "FFSpreadsParse.h"
+#include "DatasetServer.h"
 #include "Facebook.h"
 #include "FacebookScraper.h"
 #include "SunoScraper.h"

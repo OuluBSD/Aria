@@ -194,6 +194,83 @@ CONSOLE_APP_MAIN
 	ASSERT(sok && Abs(sp - 0.6) < 1e-9 && !ha && ad == 0);
 	Cout() << "PASS: broker spread cell parse verified\n";
 
+	// D13 Stage B dataset server: pure HTTP/JSON helpers. The wire contract
+	// is pinned here (no sockets): envelope shape, escaping round trip through
+	// ParseJSON, query/route parsing, interval band, response assembly.
+	Cout() << "\n[4] Testing dataset server helpers...\n";
+
+	ASSERT(DsPercentDecode("a+b%20c") == "a b c");
+	ASSERT(DsPercentDecode("100%zz") == "100%zz"); // invalid escape stays literal
+	ASSERT(DsPercentDecode("plain") == "plain");
+
+	VectorMap<String, String> qp;
+	ASSERT(DsParseQuery("country=finland&seconds=300", qp));
+	ASSERT(qp.GetCount() == 2);
+	ASSERT(qp.Get("country", "") == "finland");
+	ASSERT(qp.Get("seconds", "") == "300");
+	qp.Clear();
+	ASSERT(!DsParseQuery("", qp));
+	qp.Clear();
+	ASSERT(DsParseQuery("c=a+b", qp) && qp.Get("c", "") == "a b");
+
+	String ctr;
+	ASSERT(DsMatchSpreadsPath("/brokers/finland/spreads", ctr) && ctr == "finland");
+	ASSERT(DsMatchSpreadsPath("/brokers/Finland/spreads/", ctr) && ctr == "finland");
+	ASSERT(DsMatchSpreadsPath("/brokers/usa/spreads?x=1", ctr) && ctr == "usa");
+	ASSERT(!DsMatchSpreadsPath("/brokers/spreads", ctr));
+	ASSERT(!DsMatchSpreadsPath("/brokers/a/b/spreads", ctr));
+	ASSERT(!DsMatchSpreadsPath("/health", ctr));
+
+	ASSERT(DsIntervalAllowed(60) && DsIntervalAllowed(86400));
+	ASSERT(!DsIntervalAllowed(59) && !DsIntervalAllowed(86401));
+	ASSERT(!DsIntervalAllowed(0) && !DsIntervalAllowed(-1));
+
+	String resp = DsHttpResponse(200, "OK", "{}");
+	fprintf(stderr, "DBG resp head: [%s]\n", resp.Mid(0, 40).Begin());
+	ASSERT(resp.StartsWith("HTTP/1.1 200 OK\r\n"));
+	ASSERT(resp.Find("Content-Length: 2\r\n") >= 0);
+	ASSERT(resp.EndsWith("\r\n\r\n{}"));
+
+	// Envelope: one qualifying row (with a quote in the broker name — the live
+	// pages genuinely contain those), one other-country row that must be excluded.
+	ForexManager fmT;
+	BrokerSpread b1;
+	b1.country = "finland";
+	b1.slug = "test-broker";
+	b1.name = "Fin \"Markets\"";
+	b1.spreads.GetAdd("EUR/USD") = 0.6;
+	b1.addons.GetAdd("EUR/USD") = 3.0;
+	b1.updated = Time(2026, 12, 24, 12, 0, 0);
+	BrokerSpread b2 = b1;
+	b2.country = "sweden";
+	b2.slug = "other";
+	fmT.brokers.Add("finland/test-broker", b1);
+	fmT.brokers.Add("sweden/other", b2);
+	String j = DsBuildBrokersJson(fmT, "FINLAND");
+	fprintf(stderr, "DBG envelope len=%d\n", j.GetCount());
+	ASSERT(j.Find("\"count\":1") >= 0);           // other-country row excluded
+	ASSERT(j.Find("Fin \\\"Markets\\\"") >= 0);   // quote escaped on the wire
+	Value parsed = ParseJSON(j.Begin());
+	ASSERT(parsed.Is<ValueMap>());
+	ValueMap env = parsed;
+	ValueArray rows2 = env["brokers"];
+	ASSERT(rows2.GetCount() == 1);
+	ValueMap rowv = rows2[0];
+	ASSERT(String(rowv["name"]) == "Fin \"Markets\"");   // round trip intact
+	ValueMap spv = rowv["spreads"];
+	double pipval = ScanDouble(String(spv["EUR/USD"]).Begin());
+	ASSERT(Abs(pipval - 0.6) < 1e-9);
+	ValueMap adv = rowv["addons"];
+	double addval = ScanDouble(String(adv["EUR/USD"]).Begin());
+	ASSERT(Abs(addval - 3.0) < 1e-9);
+	// Empty manager: valid envelope, zero rows.
+	ForexManager fmEmpty;
+	String j0 = DsBuildBrokersJson(fmEmpty, "finland");
+	ASSERT(j0.Find("\"count\":0") >= 0);
+	Value p0 = ParseJSON(j0.Begin());
+	ASSERT(p0.Is<ValueMap>());
+	Cout() << "PASS: dataset server helpers verified\n";
+
 	Cout() << "\n========================================\n";
 	Cout() << "ALL AriaCheck TESTS PASSED SUCCESSFULLY!\n";
 	Cout() << "========================================\n";

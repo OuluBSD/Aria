@@ -507,6 +507,81 @@ struct ForexCommand : Command {
 	}
 };
 
+struct ServeCommand : Command {
+	String GetName() const override { return "serve"; }
+	Vector<String> GetAliases() const override { return {"server"}; }
+	String GetDescription() const override { return "Dataset server: cached broker spreads as JSON over HTTP"; }
+	void ShowHelp() const override {
+		Cout() << "usage: AriaCLI serve <port> [country,country,...]\n\n"
+		       << "Serves the cached D13 broker-spread dataset as JSON:\n"
+		       << "  GET  /brokers/<country>/spreads      full envelope for one country\n"
+		       << "  GET  /health                         status + row/schedule counts\n"
+		       << "  GET|POST /admin/interval?country=<c>&seconds=<60..86400>\n"
+		       << "  GET|POST /admin/refresh?country=<c>  queue an immediate scrape\n\n"
+		       << "Default refresh interval is hourly per country; clients may change it\n"
+		       << "at runtime and request on-demand refreshes. A comma-separated country\n"
+		       << "list preloads schedule entries (each scrapes once immediately, then on\n"
+		       << "its interval). Single-threaded cooperative loop: one scrape step at a\n"
+		       << "time, requests served from cache in between. Runs until Ctrl-C.\n";
+	}
+
+	void Execute(const Vector<String>& args) override {
+		int port = 8090;
+		if(args.GetCount() > 0) {
+			const String& ps = args[0];
+			bool digits = !ps.IsEmpty();
+			for(int i = 0; i < ps.GetLength(); i++)
+				if(!IsDigit(ps[i])) { digits = false; break; }
+			if(!digits) { Cerr() << "serve: port must be numeric\n"; return; }
+			port = ScanInt(ps.Begin());
+		}
+		if(port <= 0 || port > 65535) { Cerr() << "serve: port out of range\n"; return; }
+
+		AriaNavigator navigator;
+		EnsureSession(navigator);
+		SiteManager sm;
+		ForexScraper scraper(navigator, sm);
+		scraper.Load();
+		DatasetServer server(scraper.GetManager());
+		if(!server.Listen(port))
+			return;
+
+		if(args.GetCount() > 1) {
+			String list = args[1];
+			int start = 0;
+			for(int i = 0; ; i++) {
+				if(i < list.GetLength() && list[i] != ',')
+					continue;
+				String c = TrimBoth(list.Mid(start, i - start));
+				start = i + 1;
+				if(!c.IsEmpty()) {
+					server.ScheduleFor(c);
+					Cout() << "Scheduled country: " << c << "\n";
+				}
+				if(i == list.GetLength())
+					break;
+			}
+		}
+		else {
+			Cout() << "No preload countries; add them via /admin/refresh or /admin/interval.\n";
+		}
+		Cout() << "Serving on port " << port << ". Ctrl-C to stop.\n";
+		for(;;) {
+			server.Pump();
+			String due;
+			if(server.AnyDue(GetUtcTime(), due)) {
+				Cout() << "Schedule due: " << due << " [" << server.DescribeSchedules() << "]\n";
+				bool ok = scraper.ScrapeFFBrokerSpreads(due);
+				scraper.Store();
+				server.MarkRun(due, GetUtcTime());
+				if(!ok)
+					Cerr() << "Scrape failed for " << due << "; will retry per schedule.\n";
+			}
+			Sleep(200);
+		}
+	}
+};
+
 struct FacebookCommand : Command {
 	String GetName() const override { return "facebook"; }
 	Vector<String> GetAliases() const override { return {"fb"}; }
@@ -662,6 +737,7 @@ CONSOLE_APP_MAIN {
 	sCommands.Create<DiscordCommand>();
 	sCommands.Create<GoogleMessagesCommand>();
 	sCommands.Create<ForexCommand>();
+	sCommands.Create<ServeCommand>();
 	sCommands.Create<FacebookCommand>();
 	sCommands.Create<YouTubeCommand>();
 	sCommands.Create<VaultCommand>();
