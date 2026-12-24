@@ -103,9 +103,13 @@ struct BrokerSpread : Moveable<BrokerSpread> {
 // 51 comm…"); FFParseNewsRow splits them, the href yields news_id/slug via
 // FFParseNewsUrl. Raw segments are kept so no information is lost when a
 // layout surprise defeats the parse.
-// Plain copyable struct (String/int members only — no containers), unlike
-// its Moveable siblings; keeps Vector<ForexSoloNews> fills copy-based.
-struct ForexSoloNews {
+// Moveable lineage is REQUIRED here, not stylistic: this fork's container
+// relocation path carries static_assert(is_upp_guest<T>) (Topt.h), so any
+// struct stored in a growing Vector must derive Moveable<> or fail to
+// compile (CI-caught run 51633230982 on the first plain-struct attempt).
+// Elements are built IN PLACE via Vector::Add() no-arg + field fills —
+// copy paths stay deleted like every other Moveable sibling.
+struct ForexSoloNews : Moveable<ForexSoloNews> {
 	String title_source; // first segment: headline (+ "From <source>" suffix)
 	String date_text;    // second segment raw ("Dec 21, 2026", "25 hr ago")
 	int    comments;     // parsed count from third segment; -1 when absent/garbage

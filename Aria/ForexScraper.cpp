@@ -914,10 +914,11 @@ bool ForexScraper::ScrapeFFSoloDetail(const String& event_key) {
 		ValueArray na = top["news"];
 		for(int i = 0; i < na.GetCount(); i++) {
 			ValueMap m = na[i];
-			ForexSoloNews n; // plain copyable struct (no containers inside)
+			// In-place fill via the no-arg Add(): ForexSoloNews is Moveable
+			// (fork relocation requires it), so copy-based pushes are out.
+			ForexSoloNews& n = dst.news.Add();
 			FFParseNewsRow(m["text"], n.title_source, n.date_text, n.comments);
 			n.url = m["href"];
-			dst.news.Add(n);
 		}
 	}
 	dst.specs.Clear();
