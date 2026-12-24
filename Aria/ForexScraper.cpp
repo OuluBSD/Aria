@@ -951,9 +951,16 @@ bool ForexScraper::ScrapeFFSoloDetail(const String& event_key) {
 		if(new_news > 0)
 			Cout() << "ForexScraper: solo delta [" << store_key << "] +" << new_news << " news item(s)\n";
 		int new_specs = 0;
-		for(int i = 0; i < dst.specs.GetCount(); i++)
-			if(old_spec_keys.Find(dst.specs.GetKey(i)) < 0)
+		for(int i = 0; i < dst.specs.GetCount(); i++) {
+			// Explicit scan: this fork's Vector has no Find() member (CI-caught
+			// run 51630671238, all platforms at once).
+			String k = dst.specs.GetKey(i);
+			bool known = false;
+			for(int j = 0; j < old_spec_keys.GetCount(); j++)
+				if(old_spec_keys[j] == k) { known = true; break; }
+			if(!known)
 				new_specs++;
+		}
 		if(new_specs > 0)
 			Cout() << "ForexScraper: solo delta [" << store_key << "] +" << new_specs << " spec row(s)\n";
 	}
