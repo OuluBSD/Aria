@@ -270,6 +270,21 @@ bool ForexScraper::BackfillFFCalendar(const Time& from, const Time& to, bool dry
 	static const int64 DAY = 24LL * 3600;
 	int done = 0, skipped = 0, failed = 0;
 	bool streak = true; // consecutive-success run intact -> watermark may advance
+	// Session-level recovery for transport failures (browser crash, dead or
+	// expired session, connection reset): reattach to the stored session, or
+	// start a fresh headless one exactly like main.cpp's EnsureSession does.
+	// Without this, ONE crashed browser kills the whole multi-hour run: the
+	// bool channel only covers page-level failures, while a WebDriver
+	// transport exception flies straight through the loop and takes the CLI
+	// down. Observed live 2026-12-26 (patched headless Firefox died
+	// mid-scrape during a Cloudflare challenge; exit code 3, run lost).
+	auto recover_session = [&]() {
+		try {
+			if(!navigator.ConnectToSession("firefox"))
+				navigator.StartSession("firefox", true);
+		}
+		catch(...) {} // recovery is best-effort; the window still counts as failed
+	};
 	for(int i = 0; i < planned; i++) {
 		Time win_start = from + (int64)i * 7 * DAY;
 		String iso = FFISODate(win_start);
@@ -277,10 +292,23 @@ bool ForexScraper::BackfillFFCalendar(const Time& from, const Time& to, bool dry
 			skipped++; // ISO strings compare lexicographically = chronologically
 			continue;
 		}
-		bool ok = ScrapeFFCalendarWeek(win_start);
-		if(!ok) {
-			Sleep(5000);
-			ok = ScrapeFFCalendarWeek(win_start); // one retry, then pin the watermark
+		bool ok = false;
+		try {
+			ok = ScrapeFFCalendarWeek(win_start);
+			if(!ok) {
+				Sleep(5000);
+				ok = ScrapeFFCalendarWeek(win_start); // one retry, then pin the watermark
+			}
+		}
+		catch(const std::exception& e) {
+			Cerr() << "ForexScraper: WARNING - backfill window " << anchors[i]
+			       << " threw: " << String(e.what()) << "; recovering session.\n";
+			recover_session();
+		}
+		catch(...) {
+			Cerr() << "ForexScraper: WARNING - backfill window " << anchors[i]
+			       << " threw a non-standard exception; recovering session.\n";
+			recover_session();
 		}
 		if(ok) {
 			done++;
