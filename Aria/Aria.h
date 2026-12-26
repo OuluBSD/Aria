@@ -77,6 +77,7 @@ public:
 };
 
 bool IsAutomation();
+bool IsHeadlessMode();
 
 END_UPP_NAMESPACE
 

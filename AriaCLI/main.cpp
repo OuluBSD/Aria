@@ -19,7 +19,8 @@ struct Command {
 void EnsureSession(AriaNavigator& nav) {
 	if (!nav.ConnectToSession()) {
 		Cout() << "Starting new browser session...\n";
-		nav.StartSession("firefox", true);
+		//Visible by default per Seppo ruling 2026-12-26; --headless/ARIA_HEADLESS opts out.
+		nav.StartSession("firefox", IsHeadlessMode());
 	}
 }
 
@@ -292,18 +293,20 @@ struct NavigatorCommand : Command {
 	Vector<String> GetAliases() const override { return {"nav"}; }
 	String GetDescription() const override { return "Direct navigator control"; }
 	void ShowHelp() const override {
-		Cout() << "usage: AriaCLI nav [--headed] <url> [eval <js>]\n"
-		       << "  --headed   open a visible browser window instead of headless\n"
+		Cout() << "usage: AriaCLI nav [--headless] <url> [eval <js>]\n"
+		       << "  --headless start the browser invisibly (default is a visible window)\n"
 		       << "  eval       run JavaScript in the page; bare expressions are auto-wrapped\n"
 		       << "             in return(...), scripts with an explicit return pass through.\n"
 		       << "             Quote multi-word scripts: nav <url> eval \"document.title\"\n";
 	}
 	void Execute(const Vector<String>& args) override {
-		bool headed = false;
 		Vector<String> pos;
 		for(const String& a : args) {
-			if (a == "--headed") headed = true;
-			else pos.Add(a);
+			//Visibility now comes from the process-wide IsHeadedMode()/IsHeadlessMode()
+			//ruling (visible by default); legacy --headed tokens are accepted and ignored,
+			//--headless opts into the old invisible behavior.
+			if (a == "--headed" || a == "--headless") continue;
+			pos.Add(a);
 		}
 		if (pos.GetCount() < 1) { ShowHelp(); return; }
 
@@ -311,7 +314,7 @@ struct NavigatorCommand : Command {
 			AriaNavigator nav;
 			if (!nav.ConnectToSession()) {
 				Cout() << "Starting new browser session...\n";
-				nav.StartSession("firefox", !headed);
+				nav.StartSession("firefox", IsHeadlessMode());
 			}
 			Cout() << "Navigated to " << pos[0] << ". Waiting for load...\n";
 			nav.Navigate(pos[0]);

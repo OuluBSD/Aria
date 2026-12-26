@@ -731,6 +731,19 @@ bool IsAutomation() {
 	return false;
 }
 
+// Process-wide opt-in to run the automation browser HEADLESS. Seppo ruling
+// 2026-12-26: "the default is non-headless" — every session-start path that
+// used to hardcode headless (CLI EnsureSession, backfill recovery lambda) now
+// defaults to a VISIBLE window; --headless on the command line or ARIA_HEADLESS
+// in the environment is the only way to get the old invisible behavior.
+bool IsHeadlessMode() {
+	if (!GetEnv("ARIA_HEADLESS").IsEmpty()) return true;
+	for(const auto& arg : CommandLine()) {
+		if (arg == "--headless") return true;
+	}
+	return false;
+}
+
 END_UPP_NAMESPACE
 
 #ifdef flagMAIN

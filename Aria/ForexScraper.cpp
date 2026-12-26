@@ -272,7 +272,7 @@ bool ForexScraper::BackfillFFCalendar(const Time& from, const Time& to, bool dry
 	bool streak = true; // consecutive-success run intact -> watermark may advance
 	// Session-level recovery for transport failures (browser crash, dead or
 	// expired session, connection reset): reattach to the stored session, or
-	// start a fresh headless one exactly like main.cpp's EnsureSession does.
+	// start a fresh one honoring IsHeadlessMode() exactly like main.cpp's EnsureSession does.
 	// Without this, ONE crashed browser kills the whole multi-hour run: the
 	// bool channel only covers page-level failures, while a WebDriver
 	// transport exception flies straight through the loop and takes the CLI
@@ -281,7 +281,7 @@ bool ForexScraper::BackfillFFCalendar(const Time& from, const Time& to, bool dry
 	auto recover_session = [&]() {
 		try {
 			if(!navigator.ConnectToSession("firefox"))
-				navigator.StartSession("firefox", true);
+				navigator.StartSession("firefox", IsHeadlessMode());
 		}
 		catch(...) {} // recovery is best-effort; the window still counts as failed
 	};
