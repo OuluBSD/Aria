@@ -84,7 +84,21 @@ void ExecuteCommand(const Vector<String>& raw_args) {
 	}
 	
 	if (found) {
-		found->Execute(sub_args);
+		//The WebDriver layer throws std::runtime_error exclusively (Resource.h / ErrorHandling.h),
+		//while individual commands historically caught only Exc — a transport error would fly
+		//past every handler into std::terminate. Reproduced live via
+		//'AriaCLI navigator open google.com' under dbg.exe: exception=0xe06d7363, firstChance=1,
+		//uncaught C++ throw on geckodriver's rejection of the scheme-less URL "open".
+		//Containment at the dispatch level keeps EVERY command failure a clean error line.
+		try {
+			found->Execute(sub_args);
+		} catch (const Exc& e) {
+			Cerr() << "Error: " << e << "\n";
+		} catch (const std::exception& e) {
+			Cerr() << "Error: " << String(e.what()) << "\n";
+		} catch (...) {
+			Cerr() << "Error: unknown exception\n";
+		}
 	} else {
 		Cout() << "Unknown command: " << cmdName << "\n";
 	}
