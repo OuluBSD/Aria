@@ -213,7 +213,11 @@ void AriaNavigator::StartSession(const String& browser_name, bool headless, bool
 			driver.Clear();
 		}
 	}
-	if (browser_name == "firefox" && use_profile) {
+	//Two Firefox instances cannot share ONE profile dir (profile lock), so this
+	//guard only fires when the session falls back to the detected DEFAULT profile.
+	//An explicitly passed dedicated profile (the automation profile, Seppo ruling
+	//2026-12-27) never contends with the user's browser and skips the guard.
+	if (browser_name == "firefox" && use_profile && profile_path.IsEmpty()) {
 		bool firefox_running = false;
 #ifdef PLATFORM_POSIX
 		// Upp::Sys() runs the command directly via execve with no shell, so a pipe
@@ -326,7 +330,7 @@ void AriaNavigator::CloseSession(const String& browser_name) {
 void AriaNavigator::Navigate(const String& url) {
 	Throttle();
 	if (!driver && !ConnectToSession("firefox")) { 
-		StartSession("firefox", IsAutomation());
+		StartSession("firefox", IsAutomation(), true, GetAutomationProfilePath());
 		if (!driver) throw SessionError("Could not connect to or start a session.");
 	}
 	GetAriaLogger("navigator").Info("Navigating to: " + url);

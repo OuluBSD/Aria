@@ -20,7 +20,8 @@ void EnsureSession(AriaNavigator& nav) {
 	if (!nav.ConnectToSession()) {
 		Cout() << "Starting new browser session...\n";
 		//Visible by default per Seppo ruling 2026-12-26; --headless/ARIA_HEADLESS opts out.
-		nav.StartSession("firefox", IsHeadlessMode());
+		//Dedicated automation profile per Seppo ruling 2026-12-27.
+		nav.StartSession("firefox", IsHeadlessMode(), true, GetAutomationProfilePath());
 	}
 }
 
@@ -314,7 +315,8 @@ struct NavigatorCommand : Command {
 			AriaNavigator nav;
 			if (!nav.ConnectToSession()) {
 				Cout() << "Starting new browser session...\n";
-				nav.StartSession("firefox", IsHeadlessMode());
+				//Dedicated automation profile per Seppo ruling 2026-12-27.
+				nav.StartSession("firefox", IsHeadlessMode(), true, GetAutomationProfilePath());
 			}
 			Cout() << "Navigated to " << pos[0] << ". Waiting for load...\n";
 			nav.Navigate(pos[0]);

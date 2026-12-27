@@ -31,6 +31,16 @@ aria close chrome
 aria close
 ```
 
+## Dedicated Automation Profile (built-in)
+
+Since Seppo's ruling of 2026-12-27, every automation session start (`aria nav`, the ForexFactory backfill recovery path, the undetected-Firefox helper, the bot-detection test, and `AriaNavigator::Navigate`'s internal fallback) uses a **dedicated Firefox profile** instead of the default browsing profile:
+
+- Venue: `~/.aria/profile-automation`, created automatically on first use.
+- Override: point the `ARIA_PROFILE_DIR` environment variable at any directory you prefer.
+- Effect: two Firefox instances cannot share one profile dir (profile lock), so automation sessions no longer require closing your own browser — crawls can run while you browse.
+
+The "close all Firefox instances" guard still applies to sessions that fall back to the **default** profile (e.g. `aria open` without `--profile-path`), because those genuinely contend with your browser. `aria open --profile-path <dir>` remains available for explicit choices.
+
 ## Recommended Hybrid Workflow
 
 The power of `aria` is amplified when combined with manual browser interaction. This "hybrid" workflow allows you to seamlessly switch between automated tasks and your own manual browsing.
@@ -39,7 +49,7 @@ The power of `aria` is amplified when combined with manual browser interaction. 
     It's highly recommended to configure your browser (Chrome, Firefox, etc.) to use a dedicated profile for `aria` automation. This keeps your personal browsing history, cookies, and extensions separate from automation tasks.
     *   **Firefox**: You can launch Firefox with `firefox -P <profile_name>` or manage profiles via `about:profiles`.
     *   **Chrome**: Use `chrome.exe --profile-directory="Profile Name"` or manage profiles via `chrome://settings/manageProfile`.
-    This step is done manually, but `aria` will connect to the active profile.
+    This step used to be manual-only: automation session starts now select `~/.aria/profile-automation` by default (see *Dedicated Automation Profile* above), so point `ARIA_PROFILE_DIR` at your chosen directory to keep manual logins and automation on one profile.
 
 2.  **User Does Interactive Steps**: Perform any initial manual setup, logins, or navigation within the dedicated browser profile.
 

@@ -281,7 +281,7 @@ bool ForexScraper::BackfillFFCalendar(const Time& from, const Time& to, bool dry
 	auto recover_session = [&]() {
 		try {
 			if(!navigator.ConnectToSession("firefox"))
-				navigator.StartSession("firefox", IsHeadlessMode());
+				navigator.StartSession("firefox", IsHeadlessMode(), true, GetAutomationProfilePath());
 		}
 		catch(...) {} // recovery is best-effort; the window still counts as failed
 	};

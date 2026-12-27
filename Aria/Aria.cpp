@@ -593,7 +593,7 @@ void Aria::Run(const Vector<String>& args) {
 			
 			bool headless = !sub.IsArg("no-headless");
 				
-			navigator->StartSession("firefox", headless);
+			navigator->StartSession("firefox", headless, true, GetAutomationProfilePath());
 			navigator->Navigate("https://www.browserscan.net/bot-detection");
 			Cout() << "Waiting for scan to complete (15s)...\n";
 			Sleep(15000);
@@ -742,6 +742,18 @@ bool IsHeadlessMode() {
 		if (arg == "--headless") return true;
 	}
 	return false;
+}
+
+//Seppo ruling 2026-12-27: automation session starts use their OWN dedicated
+//Firefox profile instead of the user's default one -- two Firefox instances
+//cannot share a profile dir (profile lock), so the dedicated dir is what makes
+//crawling possible while Seppo browses. ARIA_PROFILE_DIR overrides the venue.
+String GetAutomationProfilePath() {
+	String dir = TrimBoth(GetEnv("ARIA_PROFILE_DIR"));
+	if (dir.IsEmpty())
+		dir = GetHomeDirFile(".aria/profile-automation");
+	RealizeDirectory(dir);
+	return dir;
 }
 
 END_UPP_NAMESPACE

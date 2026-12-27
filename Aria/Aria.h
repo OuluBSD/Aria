@@ -79,6 +79,11 @@ public:
 bool IsAutomation();
 bool IsHeadlessMode();
 
+//Dedicated Firefox profile for automation session starts (Seppo ruling
+//2026-12-27): ARIA_PROFILE_DIR env override, else ~/.aria/profile-automation.
+//Keeps crawler sessions off the user's browsing profile so the two can coexist.
+String GetAutomationProfilePath();
+
 END_UPP_NAMESPACE
 
 #endif
