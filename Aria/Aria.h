@@ -43,6 +43,8 @@ NAMESPACE_UPP
 #include "SunoScraper.h"
 #include "TyomarkkinatoriScraper.h"
 #include "DuunitoriScraper.h"
+#include "ListingScorer.h"
+#include "NettiautoScraper.h"
 #include "ManagerSkylarkScraper.h"
 #include "GitHubScraper.h"
 #include "SourceForgeScraper.h"

@@ -3,6 +3,8 @@
 #include <Aria/NewsScraper.h>
 #include <Aria/ForexScraper.h>
 #include <Aria/FacebookScraper.h>
+#include <Aria/NettiautoScraper.h>
+#include <Aria/ListingScorer.h>
 #include <ByteVM/ByteVM.h>
 
 using namespace Upp;
@@ -934,6 +936,217 @@ struct VaultCommand : Command {
 	}
 };
 
+//Shared "--key value" / "--flag" option parser: options land in `opts` with the
+//dashes stripped (ListingScorerConfig::FromArgs expects dashless keys), anything
+//else is positional. Quoted values arrive intact via CommandLine() quoting.
+static void ParseCliOpts(const Vector<String>& args, VectorMap<String, String>& opts, Vector<String>& pos) {
+	for (int i = 0; i < args.GetCount(); i++) {
+		const String& a = args[i];
+		if (a.GetLength() > 2 && a[0] == '-' && a[1] == '-') {
+			String key = a.Mid(2);
+			bool has_value = (i + 1 < args.GetCount()) &&
+				!(args[i + 1].GetLength() > 1 && args[i + 1][0] == '-');
+			opts.Put(key, has_value ? args[++i] : String(""));
+		}
+		else {
+			pos.Add(a);
+		}
+	}
+}
+
+//Line splitter + counter (fork has no String::GetLineCount / FindNL usage here).
+static void SplitJsonlLines(const String& src, Vector<String>& out) {
+	out.Clear();
+	String cur;
+	for (int i = 0; i < src.GetLength(); i++) {
+		char c = src[i];
+		if (c == '\n') { out.Add(cur); cur.Clear(); }
+		else if (c != '\r') cur.Cat(c);
+	}
+	if (!cur.IsEmpty()) out.Add(cur);
+}
+
+struct NettiautoCommand : Command {
+	String GetName() const override { return "nettiauto"; }
+	String GetDescription() const override { return "Nettiauto.com bounded search scraping (list -> ad pages)"; }
+	void ShowHelp() const override {
+		Cout() << "usage: AriaCLI nettiauto <subcommand> [options]\n\n"
+		       << "subcommands:\n"
+		       << "  search   create a search run and collect its result pages\n"
+		       << "  details  visit individual ad pages of a run, extract detail records\n"
+		       << "  status   show the latest (or given) run without touching the browser\n\n"
+		       << "search options (criterion form fields):\n"
+		       << "  --vehicleType CAR|VAN|TRUCK ... --make 79 --model corolla --bodyType SEDAN\n"
+		       << "  --fuelType DIESEL --gearType MANUAL --yearFrom 1995 --priceTo 5000\n"
+		       << "  --pages N        max result pages to fetch (default 5)\n"
+		       << "  --output DIR     output root (default ~/.aria/nettiauto)\n"
+		       << "details options:\n"
+		       << "  --ads N          max ad pages this invocation (default 50)\n"
+		       << "  --run DIR        run dir (default: LATEST)\n"
+		       << "  --output DIR     output root when no --run given\n\n"
+		       << "Storage: <root>/runs/<stamp>_<hash>/raw/*.html (byte-exact) plus\n"
+		       << "listings.jsonl / details.jsonl. Every step is resumable.\n";
+	}
+	void Execute(const Vector<String>& args) override {
+		if (args.GetCount() == 0) { ShowHelp(); return; }
+		String sub = args[0];
+		Vector<String> rest;
+		for (int i = 1; i < args.GetCount(); i++) rest.Add(args[i]);
+		VectorMap<String, String> opts;
+		Vector<String> pos;
+		ParseCliOpts(rest, opts, pos);
+
+		String output_dir = opts.Find("output") >= 0 ? opts.Get("output", "") : String();
+
+		if (sub == "status") {
+			AriaNavigator navigator;
+			SiteManager sm;
+			NettiautoScraper scraper(navigator, sm, output_dir);
+			String run = opts.Find("run") >= 0 && !opts.Get("run", "").IsEmpty()
+			           ? opts.Get("run", "") : scraper.GetLatestRun();
+			if (run.IsEmpty()) {
+				Cout() << "No runs recorded under " << scraper.GetOutputRoot() << "\n";
+				return;
+			}
+			Cout() << "Run: " << run << "\n";
+			String meta = LoadFile(AppendFileName(run, "meta.json"));
+			if (!meta.IsEmpty()) Cout() << meta << "\n";
+			String listings = AppendFileName(run, "listings.jsonl");
+			if (FileExists(listings)) {
+				Vector<String> ll;
+				SplitJsonlLines(LoadFile(listings), ll);
+				Cout() << "listings.jsonl lines: " << ll.GetCount() << "\n";
+			}
+			String details = AppendFileName(run, "details.jsonl");
+			if (FileExists(details)) {
+				Vector<String> dl;
+				SplitJsonlLines(LoadFile(details), dl);
+				Cout() << "details.jsonl lines: " << dl.GetCount() << "\n";
+			}
+			return;
+		}
+
+		if (sub != "search" && sub != "details") { ShowHelp(); return; }
+
+		AriaNavigator navigator;
+		EnsureSession(navigator);
+		SiteManager sm;
+		NettiautoScraper scraper(navigator, sm, output_dir);
+
+		if (sub == "search") {
+			ValueMap criteria;
+			int pages = opts.Find("pages") >= 0 ? ScanInt(opts.Get("pages", "").Begin()) : 5;
+			if (pages <= 0) pages = 5;
+			for (int i = 0; i < opts.GetCount(); i++) {
+				String k = opts.GetKey(i);
+				if (k == "pages" || k == "output") continue;
+				if (!NettiautoScraper::IsCriterionKey(k)) {
+					Cerr() << "Warning: ignoring unknown criterion '--" << k << "'\n";
+					continue;
+				}
+				criteria.Set(k, opts.Get(k, ""));
+			}
+			String run = scraper.CreateRun(criteria);
+			if (run.IsEmpty()) { Cerr() << "Error: could not create search run\n"; return; }
+			Cout() << "Run created: " << run << "\n";
+			Value res = scraper.ScrapeListings(run, pages);
+			Cout() << AsJSON(res) << "\n";
+		}
+		else { // details
+			String run = opts.Find("run") >= 0 && !opts.Get("run", "").IsEmpty()
+			           ? opts.Get("run", "") : scraper.GetLatestRun();
+			if (run.IsEmpty()) { Cerr() << "Error: no run found (use --run DIR or run 'search' first)\n"; return; }
+			int ads = opts.Find("ads") >= 0 ? ScanInt(opts.Get("ads", "").Begin()) : 50;
+			if (ads <= 0) ads = 50;
+			Value res = scraper.ScrapeDetails(run, ads);
+			Cout() << AsJSON(res) << "\n";
+		}
+	}
+};
+
+//Generic scoring/reporting over any JSONL listing file (source-agnostic per
+//Seppo 2026-12-28: Nettiauto is just one producer of the record shape).
+struct RateCommand : Command {
+	String GetName() const override { return "rate"; }
+	String GetDescription() const override { return "Score & rank JSONL listings into an HTML report"; }
+	void ShowHelp() const override {
+		Cout() << "usage: AriaCLI rate <file.jsonl> [options]\n\n"
+		       << "scorers (all enabled by default; --score selects):\n"
+		       << "  --score distance,katsastus,speeduino,rust|all\n"
+		       << "  --ref Oulu | \"65.0121,25.4667\"   reference point (default Oulu)\n"
+		       << "  --radius-km N        distance score decays linearly to 0 (default 600)\n"
+		       << "  --places FILE         JSON {\"name\": [lat, lon], ...} centroid overrides\n"
+		       << "  --katsastettu any     drop the hard inspection-evidence requirement\n"
+		       << "  --top N               limit ranked rows shown on stdout (report keeps all)\n"
+		       << "  --out FILE.html       report path (default ~/.aria/reports/rate-<stamp>.html)\n";
+	}
+	void Execute(const Vector<String>& args) override {
+		VectorMap<String, String> opts;
+		Vector<String> pos;
+		ParseCliOpts(args, opts, pos);
+		if (pos.IsEmpty()) { ShowHelp(); return; }
+		String file = pos[0];
+		if (!FileExists(file)) { Cerr() << "Error: no such file: " << file << "\n"; return; }
+
+		Vector<ValueMap> recs;
+		int junk = 0;
+		Vector<String> jsonl_lines;
+		SplitJsonlLines(LoadFile(file), jsonl_lines);
+		for (int li = 0; li < jsonl_lines.GetCount(); li++) {
+			const String& jl = jsonl_lines[li];
+			if (jl.IsEmpty()) continue;
+			Value v = ParseJSON(jl.Begin());
+			if (v.Is<ValueMap>()) recs.Add((ValueMap)v);
+			else junk++;
+		}
+		if (recs.IsEmpty()) { Cerr() << "Error: no parsable JSONL records in " << file << "\n"; return; }
+		if (junk) Cerr() << "Warning: skipped " << junk << " unparsable lines\n";
+
+		ListingScorerConfig cfg = ListingScorerConfig::FromArgs(opts);
+		String stamp = FormatTime(GetSysTime(), "YYYY-MM HH:mm:ss");
+		int now_y = ScanInt(stamp.Left(4));
+		int now_m = ScanInt(stamp.Mid(5, 2));
+
+		Vector<int> order;
+		int excluded_count = 0;
+		String excluded_reason;
+		CS::RankRecords(recs, cfg, order, excluded_count, excluded_reason);
+
+		int top = opts.Find("top") >= 0 ? ScanInt(opts.Get("top", "").Begin()) : 30;
+		String html = CS::BuildReportHtml(recs, order, excluded_count, excluded_reason, cfg, file, 0);
+		String out_path = opts.Find("out") >= 0 && !opts.Get("out", "").IsEmpty()
+		                ? opts.Get("out", "")
+		                : AppendFileName(GetHomeDirFile(".aria/reports"),
+		                  FormatTime(GetSysTime(), "YYYYMMDD_HHMMss") + "_rate.html");
+		RealizeDirectory(GetHomeDirFile(".aria/reports"));
+		SaveFile(out_path, html);
+
+		// Stdout summary: the ranking itself.
+		Cout() << "Records: " << recs.GetCount() << "  excluded(no evidence): " << excluded_count;
+		if (!excluded_reason.IsEmpty()) Cout() << "  (" << excluded_reason << ")";
+		Cout() << "\nRef: " << cfg.ref_place;
+		if (cfg.have_ref_coords) Cout() << Format(" (%.4f, %.4f)", cfg.ref_lat, cfg.ref_lon);
+		Cout() << "\n";
+		int shown = order.GetCount();
+		if (top > 0 && top < shown) shown = top;
+		for (int i = 0; i < shown; i++) {
+			ValueMap& r = recs[order[i]];
+			String title = r["title"].Is<String>() ? (String)r["title"] : "?";
+			String brand = r["brand"].Is<String>() ? (String)r["brand"] : "";
+			String model = r["model"].Is<String>() ? (String)r["model"] : "";
+			double overall = r["score_overall"].IsNull() ? -1 : (double)r["score_overall"];
+			if (!r["excluded"].IsNull())
+				Cout() << Format("%3d. EXCLUDED  %s %s %d\n", i + 1, brand, model,
+					r["year"].IsNull() ? 0 : (int)(double)r["year"]);
+			else
+				Cout() << Format("%3d. %.2f  %s %s %d  %s\n", i + 1, overall < 0 ? 0.0 : overall,
+					brand, model, r["year"].IsNull() ? 0 : (int)(double)r["year"],
+					title);
+		}
+		Cout() << "Report: " << out_path << "\n";
+	}
+};
+
 void MainHelp(const Array<Command>& commands) {
 	Cout() << "AriaCLI - Browser Automation Command Line Interface\n\n";
 	Cout() << "usage: AriaCLI <command> [args]\n\n";
@@ -958,6 +1171,8 @@ CONSOLE_APP_MAIN {
 	sCommands.Create<YouTubeCommand>();
 	sCommands.Create<VaultCommand>();
 	sCommands.Create<ScriptCommand>();
+	sCommands.Create<NettiautoCommand>();
+	sCommands.Create<RateCommand>();
 	
 	const Vector<String>& raw_args = CommandLine();
 	if (raw_args.GetCount() == 0) {

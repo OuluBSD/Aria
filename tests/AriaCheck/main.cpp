@@ -1,6 +1,7 @@
 #include <Core/Core.h>
 #include <WebDriver/WebDriver.h>
 #include <Aria/Aria.h>
+#include <Aria/ListingScorer.h>
 
 using namespace Upp;
 
@@ -577,6 +578,192 @@ CONSOLE_APP_MAIN
 	ASSERT(!FFParseBackfillState("2010-01-01 notadate", o, w));    // invalid watermark
 	ASSERT(!FFParseBackfillState("2010-01-01 ", o, w));            // trailing space trims away -> no separator -> absent
 	Cout() << "PASS: T9 backfill helpers verified\n";
+
+	// 9. T21 ListingScorer pure helpers (Nettiauto task; browser-free).
+	Cout() << "\n[9] Testing T21 ListingScorer helper functions...\n";
+
+	// --- ParseInspectionDate: valid shapes seen in real ads ---
+	int py = 0, pm = 0, pd = 0;
+	ASSERT(CS::ParseInspectionDate("5/2026", py, pm, pd) && py == 2026 && pm == 5); // dealer row
+	ASSERT(CS::ParseInspectionDate("4.3.2016", py, pm, pd) && py == 2016 && pm == 3 && pd == 4); // d.m.y notes form
+	ASSERT(CS::ParseInspectionDate("Katsastettu 12/2024", py, pm, pd) && py == 2024 && pm == 12);
+	ASSERT(CS::ParseInspectionDate("2026-05", py, pm, pd) && py == 2026 && pm == 5);
+	// Junk / out-of-range shapes must fail, never guess wildly.
+	ASSERT(!CS::ParseInspectionDate("", py, pm, pd));
+	ASSERT(!CS::ParseInspectionDate("garbage", py, pm, pd));
+	ASSERT(!CS::ParseInspectionDate("13/2026", py, pm, pd));  // month 13
+	ASSERT(!CS::ParseInspectionDate("5/1826", py, pm, pd));    // year outside 1900..2100
+	fprintf(stderr, "DBG pdate: 5/2026 -> %d-%d\n", py, pm);
+
+	// --- FindInspectionDateInText: keyword windowing over seller prose ---
+	ASSERT(CS::FindInspectionDateInText("Auto huollettu hyvin. Katsastettu viimeksi 4.3.2016.", py, pm, pd)
+	       && py == 2016 && pm == 3 && pd == 4);
+	ASSERT(CS::FindInspectionDateInText("huom! katsastettu 5/2026, renewal fresh", py, pm, pd)
+	       && py == 2026 && pm == 5);
+	// Price distractor before the date inside the window: leading-number retry.
+	ASSERT(CS::FindInspectionDateInText("katsastettu maksu jo maksettu 8500 5/2026 moottori 16venttiiliä", py, pm, pd)
+	       && py == 2026 && pm == 5);
+	// No keyword -> no evidence even when a date exists (design decision).
+	ASSERT(!CS::FindInspectionDateInText("tarkastus 4.3.2016", py, pm, pd));
+
+	// --- NormalizePlaceName / ResolvePlace ---
+	ASSERT(CS::NormalizePlaceName("Oulu") == "oulu");
+	// Explicit UTF-8 bytes for the diacritic (a bare \u00e4 would be Latin-1).
+	ASSERT(CS::NormalizePlaceName("  Pudasj\xc3\xa4rvi ") == "pudasjarvi"); // UTF-8 a-fold
+	double lat = 0, lon = 0;
+	ASSERT(CS::ResolvePlace("Oulu", lat, lon) && fabs(lat - 65.0121) < 1e-9 && fabs(lon - 25.4667) < 1e-9);
+	ASSERT(CS::ResolvePlace("kemi", lat, lon) && fabs(lat - 65.7333) < 1e-9);
+	ASSERT(CS::ResolvePlace("Oulu keskustasta", lat, lon) && fabs(lat - 65.0121) < 1e-9); // first-word suffix tolerance
+	ASSERT(!CS::ResolvePlace("Atlantis", lat, lon));
+	ASSERT(!CS::ResolvePlace("", lat, lon));
+
+	// --- Haversine sanity (great-circle magnitudes, not exact pins) ---
+	double d_oh = CS::HaversineKm(65.0121, 25.4667, 60.1737, 24.9411); // Oulu-Helsinki
+	fprintf(stderr, "DBG hav: oulu-helsinki %.1f km\n", d_oh);
+	ASSERT(d_oh > 450 && d_oh < 550);
+	ASSERT(CS::HaversineKm(65.0121, 25.4667, 65.0121, 25.4667) == 0.0);
+	double d_or = CS::HaversineKm(65.0121, 25.4667, 66.5039, 25.7294); // Oulu-Rovaniemi
+	ASSERT(d_or > 140 && d_or < 200);
+
+	// --- Individual scorer curves ---
+	ASSERT(CS::DistanceScore(0, 600) == 1.0);
+	ASSERT(fabs(CS::DistanceScore(300, 600) - 0.5) < 1e-12);
+	ASSERT(CS::DistanceScore(600, 600) == 0.0);
+	ASSERT(CS::DistanceScore(700, 600) == 0.0);   // clamped low
+	ASSERT(CS::DistanceScore(-5, 600) == 0.0);    // nonsense input safe
+	ASSERT(CS::DistanceScore(10, 0) == 0.0);      // degenerate radius safe
+	ASSERT(CS::KatsastusScore(2024, 12, 2024, 12) == 1.0); // just inspected
+	ASSERT(fabs(CS::KatsastusScore(2024, 12, 2025, 12) - 0.5) < 1e-12);
+	ASSERT(CS::KatsastusScore(2024, 12, 2026, 12) == 0.0); // due now
+	ASSERT(CS::KatsastusScore(2020, 1, 2026, 12) == 0.0);  // long overdue
+	ASSERT(CS::KatsastusScore(2026, 13, 2026, 1) == 0.0);  // invalid month
+	// Monotone decay across months.
+	double s_prev = 2.0;
+	for (int add = 0; add <= 24; add++) {
+		int yy = 2024 + (12 + add) / 12, mm = (12 + add) % 12 + 1;
+		double s = CS::KatsastusScore(2024, 12, yy, mm);
+		ASSERT(s <= s_prev + 1e-12);
+		s_prev = s;
+	}
+	// Speeduino eras (Seppo 2026-12-28 rulings).
+	ASSERT(CS::SpeeduinoScore("Honda", 2000) == 1.0);
+	ASSERT(CS::SpeeduinoScore("Lada", 2002) == 0.95);
+	ASSERT(CS::SpeeduinoScore("Lada", 1990) == 0.90);
+	ASSERT(CS::SpeeduinoScore("Toyota", 2000) == 0.70);
+	ASSERT(CS::SpeeduinoScore("Volvo", 1990) == 0.50);
+	ASSERT(CS::SpeeduinoScore("BMW", 2008) == 0.25);
+	ASSERT(CS::SpeeduinoScore("Tesla", 2015) == 0.05);
+	ASSERT(CS::SpeeduinoScore("Mystery", 0) == 0.30); // unknown year neutral-low
+
+	// --- Rust guess ---
+	String quality;
+	ASSERT(CS::RustGuessScore("", quality) == 0.5 && quality == "no-text");
+	ASSERT(CS::RustGuessScore("Autotalli, sisäkatoksissa everstiltä", quality) == 1.0 && quality == "guess");
+	ASSERT(CS::RustGuessScore("Ruosteita ja pohjehitsaada", quality) == 0.0);
+	ASSERT(CS::RustGuessScore("Gara mutta ruostetta", quality) == 0.5); // pos+neg cancel
+	fprintf(stderr, "DBG rust: gara-sisakatto -> %.2f (%s)\n",
+	        CS::RustGuessScore("garage sisäkatoksissa", quality), (const char *)quality);
+
+	// --- Record-level scoring + ranking (fixed reference clock) ---
+	ListingScorerConfig cfg;
+	cfg.have_ref_coords = true;
+	cfg.ref_lat = 65.0121;
+	cfg.ref_lon = 25.4667;
+	Vector<ValueMap> recs;
+	{
+		ValueMap a; // Honda in Oulu, fresh inspection, garage-kept: top dog
+		a.Set("brand", "Honda"); a.Set("model", "Civic"); a.Set("year", 2000);
+		a.Set("locality", "Oulu"); a.Set("katsastettu_raw", "5/2026");
+		a.Set("notes_text", "Garaarissa pidetty, sisäkatoksissa");
+		recs.Add(a);
+		ValueMap b; // no inspection evidence anywhere -> hard-excluded
+		b.Set("brand", "Toyota"); b.Set("year", 1998);
+		b.Set("notes_text", "Myydaan kuin kokonainen.");
+		recs.Add(b);
+		ValueMap c; // Lada far away, stale inspection, ex-military storage
+		c.Set("brand", "Lada"); c.Set("year", 2002);
+		c.Set("locality", "Helsinki"); c.Set("katsastettu_raw", "2024-01");
+		c.Set("notes_text", "Piha-auto, everstiltä peräisin");
+		recs.Add(c);
+	}
+	CS::ScoreRecord(recs[0], cfg, 2026, 12);
+	CS::ScoreRecord(recs[1], cfg, 2026, 12);
+	CS::ScoreRecord(recs[2], cfg, 2026, 12);
+	// A: distance 1.0 (home town), katsastus 17/24, speeduino 1.0, rust 1.0.
+	ASSERT(!recs[0]["score_overall"].IsNull());
+	double ov_a = (double)recs[0]["score_overall"];
+	fprintf(stderr, "DBG score A overall %.3f\n", ov_a);
+	ASSERT(ov_a > 0.9);
+	ASSERT(recs[0]["coords_source"].Is<String>() && (String)recs[0]["coords_source"] == "place-table");
+	ASSERT(fabs((double)recs[0]["distance_km"]) < 1.0); // Oulu centroid vs itself
+	// B: excluded by the hard filter, reason pinned.
+	ASSERT(!recs[1]["katsastettu_evidence"].IsNull() && (int)(double)recs[1]["katsastettu_evidence"] == 0);
+	ASSERT(recs[1]["excluded"].Is<int>() || recs[1]["excluded"].Is<bool>());
+	ASSERT(recs[1]["exclude_reason"].Is<String>() && (String)recs[1]["exclude_reason"] == "no-inspection-evidence");
+	ASSERT(recs[1]["score_katsastus"].IsNull()); // no evidence -> scorer drops out
+	// C: Helsinki distance ~485 km -> low distance score; overdue inspection -> 0.
+	double ov_c = (double)recs[2]["score_overall"];
+	fprintf(stderr, "DBG score C overall %.3f\n", ov_c);
+	ASSERT(ov_a > ov_c);
+	ASSERT((double)recs[2]["score_distance"] < 0.3);
+	// Ranking order: kept records by score desc, excluded last, count tallied.
+	Vector<int> order;
+	int excluded_count = 0;
+	String excluded_reason;
+	CS::RankRecords(recs, cfg, order, excluded_count, excluded_reason);
+	ASSERT(order.GetCount() == 3 && excluded_count == 1);
+	ASSERT(excluded_reason.Find("no-inspection-evidence") >= 0);
+	ASSERT(order[0] == 0 && order[1] == 2 && order[2] == 1); // A, C, then excluded B
+	fprintf(stderr, "DBG rank: %d,%d,%d excluded=%d [%s]\n", order[0], order[1], order[2],
+	        excluded_count, (const char *)excluded_reason);
+
+	// require_katsastettu=false keeps B in the pool (no exclusion flags).
+	ListingScorerConfig cfg2;
+	cfg2.require_katsastettu = false;
+	Vector<ValueMap> recs2;
+	recs2.Add(ValueMap());
+	recs2[0].Set("brand", "Toyota");
+	CS::ScoreRecord(recs2[0], cfg2, 2026, 12);
+	ASSERT(recs2[0]["excluded"].IsNull());
+
+	// --- Config FromArgs plumbing ---
+	VectorMap<String, String> ropts;
+	ropts.Put("ref", "65.0,25.0");
+	ropts.Put("radius-km", "300");
+	ropts.Put("score", "distance,rust");
+	ropts.Put("katsastettu", "any");
+	ListingScorerConfig cfg3 = ListingScorerConfig::FromArgs(ropts);
+	ASSERT(cfg3.distance && cfg3.rust && !cfg3.katsastus && !cfg3.speeduino);
+	ASSERT(cfg3.have_ref_coords && fabs(cfg3.ref_lat - 65.0) < 1e-12 && fabs(cfg3.ref_lon - 25.0) < 1e-12);
+	ASSERT(fabs(cfg3.radius_km - 300.0) < 1e-12);
+	ASSERT(!cfg3.require_katsastettu);
+	// Default ref resolves to Oulu without any args.
+	ListingScorerConfig cfg4 = ListingScorerConfig::FromArgs(VectorMap<String, String>());
+	ASSERT(cfg4.have_ref_coords && cfg4.ref_place == "Oulu" && fabs(cfg4.ref_lat - 65.0121) < 1e-9);
+	ASSERT(cfg4.distance && cfg4.katsastus && cfg4.speeduino && cfg4.rust && cfg4.require_katsastettu);
+
+	// --- HTML report generation smoke (structure, not pixels) ---
+	Vector<int> rep_order;
+	int rep_excl = 0;
+	String rep_reason;
+	CS::RankRecords(recs, cfg, rep_order, rep_excl, rep_reason);
+	String html = CS::BuildReportHtml(recs, rep_order, rep_excl, rep_reason, cfg, "test.jsonl", 0);
+	ASSERT(html.Find("<!DOCTYPE html>") == 0);
+	ASSERT(html.Find("Vehicle listing score report") > 0);
+	ASSERT(html.Find("no-inspection-evidence") > 0); // exclusion tally rendered
+	// Escaping: hostile title text must not break out of the document.
+	ValueMap evil;
+	evil.Set("title", "<script>alert('x')</script> & \"quote\"");
+	evil.Set("url", "javascript:alert(1)");
+	Vector<ValueMap> erecs;
+	erecs.Add(evil);
+	Vector<int> eorder;
+	eorder.Add(0);
+	String ehtml = CS::BuildReportHtml(erecs, eorder, 0, "", cfg, "x", 0);
+	ASSERT(ehtml.Find("<script>alert") < 0);          // escaped away
+	ASSERT(ehtml.Find("&lt;script&gt;") > 0);
+	ASSERT(ehtml.Find("href=\"javascript:alert(1)\"") > 0); // attribute stays quoted+escaped only
+	Cout() << "PASS: T21 ListingScorer helpers verified\n";
 
 	Cout() << "\n========================================\n";
 	Cout() << "ALL AriaCheck TESTS PASSED SUCCESSFULLY!\n";
