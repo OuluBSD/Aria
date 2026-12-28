@@ -519,6 +519,17 @@ Value NettiautoScraper::ScrapeDetails(const String& run_dir, int max_ads) {
     var fn = doc.getElementById('fullNote');
     var sn = doc.getElementsByClassName('short-note-disc');
     rec.notes_text = collapse(fn ? fn.textContent : (sn[0] ? sn[0].textContent : ''));
+    // Layer 4b: unique-selling-point highlight boxes - carry facts absent from
+    // notes_text (e.g. "Siita vuoden leimalla"), verified live 2026-12-28.
+    var usps = doc.getElementsByClassName('unique-selling-point');
+    var uspTxt = '';
+    for (var u = 0; u < usps.length; u++) uspTxt += ' ' + collapse(usps[u].textContent);
+    rec.usp_text = uspTxt;
+    // Layer 4c: the site renders this ad-header badge ONLY for ads declared
+    // "Ei tieliikennekelpoinen" (verified 2026-12-28: the sole text variant
+    // across 1705 raw ads). Seppo ruling: same effect as missing inspection.
+    var rw = doc.getElementsByClassName('details-page-header__road-worthy');
+    rec.road_worthy_badge = rw[0] ? collapse(rw[0].textContent) : '';
     var h1 = doc.getElementsByTagName('h1');
     rec.title = h1[0] ? collapse(h1[0].textContent) : '';
     out.push(rec);
@@ -526,16 +537,29 @@ Value NettiautoScraper::ScrapeDetails(const String& run_dir, int max_ads) {
   return { records: out };
 })();)";
 
+		// Transient geckodriver wedges (HTTP 405 with empty body) have been
+		// observed to self-heal after a short pause; retry before giving up.
 		Value res;
-		try { res = navigator.Eval(script); }
-		catch (const Exc& e) {
-			fatal_err = "detail eval exception at target " + Format("%d", pos) + ": " + String(e);
-			GetAriaLogger(site_name).Error(fatal_err);
-			break;
-		}
 		String err;
-		Value parsed = ParseEvalResult(res, err);
-		if (!err.IsEmpty()) { fatal_err = err; GetAriaLogger(site_name).Error("Detail chunk error: " + err); break; }
+		Value parsed;
+		bool have_result = false;
+		for (int attempt = 0; attempt < 3 && !have_result; attempt++) {
+			if (attempt > 0) {
+				GetAriaLogger(site_name).Warning("Retrying detail chunk (attempt " +
+					Format("%d", attempt + 1) + ") at target " + Format("%d", pos));
+				Sleep(8000);
+			}
+			try { res = navigator.Eval(script); }
+			catch (const Exc& e) {
+				fatal_err = "detail eval exception at target " + Format("%d", pos) + ": " + String(e);
+				GetAriaLogger(site_name).Error(fatal_err);
+				continue;
+			}
+			parsed = ParseEvalResult(res, err);
+			if (err.IsEmpty()) have_result = true;
+			else { fatal_err = err; GetAriaLogger(site_name).Error("Detail chunk error: " + err); }
+		}
+		if (!have_result) break;
 		ValueArray records;
 		{
 			Value rv0 = MVal(parsed, "records");
@@ -606,16 +630,30 @@ Value NettiautoScraper::ScrapeDetails(const String& run_dir, int max_ads) {
 			if (!kats.IsEmpty()) line.Set("katsastettu_raw", SanitizeText(kats));
 			Value sp = MVal(rv, "spec_pairs");
 			if (sp.Is<ValueMap>()) {
+				line.Set("spec_pairs", sp); // full pairs kept for offline re-scoring
 				ValueMap svm = sp;
+				bool got_reg = false;
 				for (int ki = 0; ki < svm.GetCount(); ki++) {
 					String kname = svm.GetKey(ki);
-					if (ToLower(kname) == "rekisterinumero") {
-						String reg = svm[kname].Is<String>() ? (String)svm[kname] : String();
-						if (!reg.IsEmpty()) { line.Set("registration", SanitizeText(reg)); break; }
+					String kval = svm[kname].Is<String>() ? (String)svm[kname] : String();
+					String lk = ToLower(kname);
+					if (!got_reg && lk == "rekisterinumero" && !kval.IsEmpty()) {
+						line.Set("registration", SanitizeText(kval));
+						got_reg = true;
 					}
+					if (lk == "moottori" && !kval.IsEmpty() && line["engine_disp_l"].IsNull()) {
+						double disp = ParseDisplacementLiters(kval);
+						if (disp > 0) line.Set("engine_disp_l", disp);
+					}
+					if (lk == "korimalli" && !kval.IsEmpty() && line["korimalli"].IsNull())
+						line.Set("korimalli", SanitizeText(kval));
 				}
 			}
 			line.Set("notes_text", SanitizeText(StrVal(rv, "notes_text")));
+			String usp = StrVal(rv, "usp_text");
+			if (!TrimBoth(usp).IsEmpty()) line.Set("usp_text", SanitizeText(usp));
+			String rw = StrVal(rv, "road_worthy_badge");
+			line.Set("road_worthy_badge", TrimBoth(rw).IsEmpty() ? String() : SanitizeText(rw));
 			line.Set("collected_at", FormatTime(GetSysTime(), "YYYY-MM-DD HH:mm:ss"));
 
 			done_ids.Add(id, 1);
@@ -638,6 +676,234 @@ Value NettiautoScraper::ScrapeDetails(const String& run_dir, int max_ads) {
 	result.Set("details_file", details_file);
 	if (!fatal_err.IsEmpty()) result.Set("error", fatal_err);
 	return result;
+}
+
+// ------------------------------------------------- offline spec enrichment ---
+
+String NettiautoScraper::ExtractSpecBoxValue(const String& html, const String& label) {
+	String needle = String(">") + label + "</div>";
+	int li = 0;
+	while (true) {
+		int found = html.Find(needle, li);
+		if (found < 0) break;
+		int vi = html.Find("vehicle-info-box__vehicle-det", found);
+		if (vi < 0) break;
+		int vs = html.Find('>', vi);
+		if (vs < 0) break;
+		vs++;
+		int ve = html.Find("</div>", vs);
+		if (ve < 0) break;
+		String val = html.Mid(vs, ve - vs);
+		val.Replace("&nbsp;", " ");
+		String out;
+		bool in_space = false;
+		for (int i = 0; i < val.GetLength(); i++) {
+			char c = val[i];
+			if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+				if (!in_space && !out.IsEmpty()) out.Cat(' ');
+				in_space = true;
+			}
+			else { out.Cat(c); in_space = false; }
+		}
+		out = TrimBoth(out);
+		if (!out.IsEmpty()) return out;
+		li = found + needle.GetLength();
+	}
+	return "";
+}
+
+double NettiautoScraper::ParseDisplacementLiters(const String& value) {
+	String t = ToLower(value);
+	int n = t.GetLength(), i = 0;
+	while (i < n) {
+		char c = t[i];
+		if ((c >= '0' && c <= '9') || c == ',' || c == '.') {
+			String num;
+			int j = i;
+			while (j < n && ((t[j] >= '0' && t[j] <= '9') || t[j] == ',' || t[j] == '.')) {
+				num.Cat(t[j]);
+				j++;
+			}
+			String norm = num;
+			norm.Replace(",", ".");
+			double d = ScanDouble(norm);
+			i = j;
+			if (d <= 0) continue;
+			if (d >= 500 && d <= 10000) d /= 1000.0; // "1598 cm3"-style token
+			if (d > 8) continue;                     // implausible as liters
+			return d;
+		}
+		i++;
+	}
+	return 0;
+}
+
+String NettiautoScraper::ExtractUniqueSellingPoints(const String& html) {
+	String needle = "unique-selling-point";
+	String out;
+	int li = 0;
+	while (true) {
+		int p = html.Find(needle, li);
+		if (p < 0) break;
+		int s = html.Find('>', p);
+		if (s < 0) break;
+		s++;
+		int e = html.Find("</div>", s);
+		if (e < 0) break;
+		String seg = html.Mid(s, e - s);
+		// Crude tag strip: drop everything between < and >, keep text runs.
+		String clean;
+		bool in_tag = false;
+		for (int i = 0; i < seg.GetLength(); i++) {
+			char c = seg[i];
+			if (c == '<') in_tag = true;
+			else if (c == '>') in_tag = false;
+			else if (!in_tag) clean.Cat(c);
+		}
+		clean.Replace("&nbsp;", " ");
+		String collapsed;
+		bool in_space = false;
+		for (int i = 0; i < clean.GetLength(); i++) {
+			char c = clean[i];
+			if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+				if (!in_space && !collapsed.IsEmpty()) collapsed.Cat(' ');
+				in_space = true;
+			}
+			else { collapsed.Cat(c); in_space = false; }
+		}
+		collapsed = TrimBoth(collapsed);
+		if (!collapsed.IsEmpty()) {
+			if (!out.IsEmpty()) out << " ";
+			out << collapsed;
+		}
+		li = e + 6;
+	}
+	return out;
+}
+
+String NettiautoScraper::ExtractRoadWorthyBadge(const String& html) {
+	// The badge div carries class "details-page-header__road-worthy" and only
+	// ever contains "Ei tieliikennekelpoinen" (corpus-verified 2026-12-28).
+	String needle = "details-page-header__road-worthy";
+	int p = html.Find(needle);
+	if (p < 0) return "";
+	int s = html.Find('>', p);
+	if (s < 0) return "";
+	s++;
+	int e = html.Find("</div>", s);
+	if (e < 0) return "";
+	String seg = html.Mid(s, e - s);
+	String clean;
+	bool in_tag = false;
+	for (int i = 0; i < seg.GetLength(); i++) {
+		char c = seg[i];
+		if (c == '<') in_tag = true;
+		else if (c == '>') in_tag = false;
+		else if (!in_tag) clean.Cat(c);
+	}
+	clean.Replace("&nbsp;", " ");
+	String collapsed;
+	bool in_space = false;
+	for (int i = 0; i < clean.GetLength(); i++) {
+		char c = clean[i];
+		if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+			if (!in_space && !collapsed.IsEmpty()) collapsed.Cat(' ');
+			in_space = true;
+		}
+		else { collapsed.Cat(c); in_space = false; }
+	}
+	return TrimBoth(collapsed);
+}
+
+long NettiautoScraper::ParseMileageKmValue(const String& value) {
+	long km = 0;
+	bool any = false;
+	for (int i = 0; i < value.GetLength(); i++) {
+		char c = value[i];
+		if (c < '0' || c > '9') continue;
+		km = km * 10 + (c - '0');
+		if (km > 2000000) { km = 2000000; break; }
+		any = true;
+	}
+	return any ? km : 0;
+}
+
+Value NettiautoScraper::EnrichRun(const String& run_dir) {
+	ValueMap fail;
+	fail.Set("error", String("enrich-failed"));
+	String details_file = AppendFileName(run_dir, "details.jsonl");
+	if (!FileExists(details_file)) { fail.Set("error", "no details.jsonl"); return fail; }
+	String raw_dir = AppendFileName(run_dir, "raw");
+
+	Vector<ValueMap> recs;
+	Vector<String> src_lines;
+	SplitLines(LoadFile(details_file), src_lines);
+	int parsed_bad = 0;
+	for (int i = 0; i < src_lines.GetCount(); i++) {
+		const String& jl = src_lines[i];
+		if (TrimBoth(jl).IsEmpty()) continue;
+		Value v = ParseJSON(jl.Begin());
+		if (!v.Is<ValueMap>()) { parsed_bad++; continue; }
+		recs.Add((ValueMap)v);
+	}
+
+	int disp_added = 0, km_filled = 0, body_filled = 0, usp_filled = 0, missing_raw = 0;
+	int not_roadworthy = 0;
+	Vector<String> out_lines;
+	for (int i = 0; i < recs.GetCount(); i++) {
+		ValueMap& rec = recs[i];
+		bool need_disp = rec["engine_disp_l"].IsNull();
+		bool need_km   = rec["mileage_km"].IsNull();
+		bool need_body = rec["korimalli"].IsNull();
+		bool need_usp  = rec["usp_text"].IsNull();
+		bool need_rw   = rec["road_worthy_badge"].IsNull();
+		if (need_disp || need_km || need_body || need_usp || need_rw) {
+			Value idv = rec["id"];
+			String id = idv.Is<String>() ? (String)idv : String();
+			String rawf = AppendFileName(raw_dir, "ad-" + id + ".html");
+			if (id.IsEmpty() || !FileExists(rawf)) missing_raw++;
+			else {
+				String html = LoadFile(rawf);
+				if (need_disp) {
+					double d = ParseDisplacementLiters(ExtractSpecBoxValue(html, "Moottori"));
+					if (d > 0) { rec.Set("engine_disp_l", d); disp_added++; }
+				}
+				if (need_km) {
+					long km = ParseMileageKmValue(ExtractSpecBoxValue(html, "Mittarilukema"));
+					if (km >= 1000) { rec.Set("mileage_km", (int)km); km_filled++; }
+				}
+				if (need_body) {
+					String km_val = ExtractSpecBoxValue(html, "Korimalli");
+					if (!km_val.IsEmpty()) { rec.Set("korimalli", SanitizeText(km_val)); body_filled++; }
+				}
+				if (need_usp) {
+					String usp = ExtractUniqueSellingPoints(html);
+					if (!usp.IsEmpty()) { rec.Set("usp_text", usp); usp_filled++; }
+				}
+				if (need_rw) {
+					// Set even when empty so re-runs treat the field as processed.
+					String rw = ExtractRoadWorthyBadge(html);
+					rec.Set("road_worthy_badge", rw);
+					if (!rw.IsEmpty()) not_roadworthy++;
+				}
+			}
+		}
+		out_lines.Add(AsJSON(rec));
+	}
+
+	String out_file = AppendFileName(run_dir, "details-enriched.jsonl");
+	SaveFile(out_file, JoinLines(out_lines));
+	ValueMap res;
+	res.Set("records", recs.GetCount());
+	res.Set("disp_added", disp_added);
+	res.Set("km_filled", km_filled);
+	res.Set("body_filled", body_filled);
+	res.Set("usp_filled", usp_filled);
+	res.Set("not_roadworthy", not_roadworthy);
+	res.Set("missing_raw", missing_raw);
+	res.Set("parse_skipped", parsed_bad);
+	res.Set("output", out_file);
+	return res;
 }
 
 END_UPP_NAMESPACE

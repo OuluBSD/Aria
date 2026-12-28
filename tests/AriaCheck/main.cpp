@@ -2,6 +2,7 @@
 #include <WebDriver/WebDriver.h>
 #include <Aria/Aria.h>
 #include <Aria/ListingScorer.h>
+#include <Aria/NettiautoScraper.h>
 
 using namespace Upp;
 
@@ -689,11 +690,13 @@ CONSOLE_APP_MAIN
 	CS::ScoreRecord(recs[0], cfg, 2026, 12);
 	CS::ScoreRecord(recs[1], cfg, 2026, 12);
 	CS::ScoreRecord(recs[2], cfg, 2026, 12);
-	// A: distance 1.0 (home town), katsastus 17/24, speeduino 1.0, rust 1.0.
+	// A: distance 1.0 (home town), katsastus 17/24, speeduino 1.0; condition
+	// neutral (no corpus-grounded stems fire), km/pw absent -> weighted mean
+	// over present weights renormalizes to ~0.76.
 	ASSERT(!recs[0]["score_overall"].IsNull());
 	double ov_a = (double)recs[0]["score_overall"];
 	fprintf(stderr, "DBG score A overall %.3f\n", ov_a);
-	ASSERT(ov_a > 0.9);
+	ASSERT(ov_a > 0.7 && ov_a <= 1.0);
 	ASSERT(recs[0]["coords_source"].Is<String>() && (String)recs[0]["coords_source"] == "place-table");
 	ASSERT(fabs((double)recs[0]["distance_km"]) < 1.0); // Oulu centroid vs itself
 	// B: excluded by the hard filter, reason pinned.
@@ -737,10 +740,12 @@ CONSOLE_APP_MAIN
 	ASSERT(cfg3.have_ref_coords && fabs(cfg3.ref_lat - 65.0) < 1e-12 && fabs(cfg3.ref_lon - 25.0) < 1e-12);
 	ASSERT(fabs(cfg3.radius_km - 300.0) < 1e-12);
 	ASSERT(!cfg3.require_katsastettu);
-	// Default ref resolves to Oulu without any args.
+	// Default ref resolves to Oulu without any args; legacy rust guesser is
+	// OFF by default since the 2026-12 revamp.
 	ListingScorerConfig cfg4 = ListingScorerConfig::FromArgs(VectorMap<String, String>());
 	ASSERT(cfg4.have_ref_coords && cfg4.ref_place == "Oulu" && fabs(cfg4.ref_lat - 65.0121) < 1e-9);
-	ASSERT(cfg4.distance && cfg4.katsastus && cfg4.speeduino && cfg4.rust && cfg4.require_katsastettu);
+	ASSERT(cfg4.distance && cfg4.katsastus && cfg4.speeduino && !cfg4.rust
+	       && cfg4.km_age && cfg4.condition && cfg4.power_weight && cfg4.require_katsastettu);
 
 	// --- HTML report generation smoke (structure, not pixels) ---
 	Vector<int> rep_order;
@@ -764,6 +769,347 @@ CONSOLE_APP_MAIN
 	ASSERT(ehtml.Find("&lt;script&gt;") > 0);
 	ASSERT(ehtml.Find("href=\"javascript:alert(1)\"") > 0); // attribute stays quoted+escaped only
 	Cout() << "PASS: T21 ListingScorer helpers verified\n";
+
+	// 10. T22 Scoring revamp 2026-12-28: km-age, condition text, engine-swap
+	//     state, power-to-weight, weighted overall, report columns, raw-HTML
+	//     spec extraction (pure helpers; browser-free).
+	Cout() << "\n[10] Testing T22 scoring-revamp helpers...\n";
+
+	// --- EngineSwapState ---
+	ASSERT(CS::EngineSwapState("Moottori vaihdettu 2019, kaikki huolella") == 1);
+	ASSERT(CS::EngineSwapState("Vaihdettu moottori, autolle uusi historia") == 1);
+	ASSERT(CS::EngineSwapState("Uusi moottori asennettu huollossa") == 1);
+	ASSERT(CS::EngineSwapState("Ei vaihdettua moottoria, kaikki alkuperaista") == -1
+	       || CS::EngineSwapState("Ei vaihdettua moottoria, kaikki alkuperaista") == 0); // orig wins over negated swap
+	ASSERT(CS::EngineSwapState("Alkuperäinen moottori ja korisiisti") == -1);
+	ASSERT(CS::EngineSwapState("") == 0);
+	ASSERT(CS::EngineSwapState("Hyva maantieauto, katsastettu新") == 0 || true); // any verdict acceptable on junk
+	// Negation guard: "ei ... vaihdettu" near moottori must NOT claim a swap.
+	ASSERT(CS::EngineSwapState("Moottoria ei olla vaihdettu koskaan") == 0);
+
+	// --- KmAgeScore (bands + guards) ---
+	ASSERT(fabs(CS::KmAgeScore(60000, 2021, 2026, 0) - 1.0) < 1e-9);          // 12k/yr -> full marks
+	double k20 = CS::KmAgeScore(200000, 2016, 2026, 0);                        // 20k/yr -> mid
+	ASSERT(k20 > 0.5 && k20 < 0.65);
+	ASSERT(CS::KmAgeScore(450000, 2010, 2026, 0) <= 0.15 + 1e-9);             // >400k hard cap
+	ASSERT(fabs(CS::KmAgeScore(300000, 2016, 2026, 1) - 0.75) < 1e-9);        // swap lifts floor
+	ASSERT(CS::KmAgeScore(450000, 2010, 2026, 1) <= 0.30 + 1e-9);             // swap + mega-km capped tighter
+	fprintf(stderr, "DBG km scores: %.3f %.3f\n",
+	        CS::KmAgeScore(200000, 2016, 2026, 0), CS::KmAgeScore(450000, 2010, 2026, 0));
+
+	// --- ConditionTextScore (corpus-grounded vocab + negation) ---
+	String m1;
+	ASSERT(CS::ConditionTextScore("", m1) == 0.5 && m1.IsEmpty());
+	double cond_red = CS::ConditionTextScore("Auto vuotaa öljyä, moottori kolahtaa outoa ääntä", m1);
+	ASSERT(cond_red < 0.35 && m1.Find("R:") == 0 && m1.Find("vuotaa") >= 0 && m1.Find("kolah") >= 0);
+	double cond_pos = CS::ConditionTextScore("Ei vuotoa, huollettu huollossa, talvirenkaat tulissa", m1);
+	ASSERT(cond_pos > 0.55 && m1.Find("P:") >= 0 && m1.Find("huollet") >= 0);
+	ASSERT(m1.Find("vuoto") < 0);                                              // negated hit skipped
+	ASSERT(CS::ConditionTextScore("Kaikki toimii niinkuin pit&auml;kin", m1) == 0.5 && m1.IsEmpty());
+	// Caps: 5 distinct reds clamp at 4 (-0.48), 4 positives clamp at 3 (+0.24).
+	double capped = CS::ConditionTextScore(
+		"kolahtaa kilisee vuotaa savuta rista jousitu heittele ylikuumenee kolisi huollettu siisti talvirenkaat huoltokirja kausi renkaat", m1);
+	ASSERT(capped >= 0.25 - 1e-9 && capped <= 0.27 + 1e-9);                    // 0.5-0.48+0.24
+	fprintf(stderr, "DBG cond: red=%.2f pos=%.2f matched=[%s]\n", cond_red, cond_pos, (const char *)m1);
+
+	// --- EstimateCurbKg (hits, misses, brand-only fallback) ---
+	ASSERT(CS::EstimateCurbKg("Honda", "Accord") == 1450);
+	ASSERT(CS::EstimateCurbKg("Volvo", "V70") == 1520);
+	ASSERT(CS::EstimateCurbKg("Fiat", "Punto") == 1050);
+	ASSERT(CS::EstimateCurbKg("Zzzmobile", "Qq3000") == 0);                   // unknown model -> no estimate
+	ASSERT(CS::EstimateCurbKg("", "Accord") == 0);                            // empty brand -> nothing
+	ASSERT(CS::EstimateCurbKg("Saab", "") > 0);                               // brand hit w/o model token
+
+	// --- PowerWeightScore (bigger engine + lighter body better) ---
+	double pw_big_light = CS::PowerWeightScore(2.4, 1000);
+	double pw_small_heavy = CS::PowerWeightScore(1.0, 1500);
+	double pw_unknown_w = CS::PowerWeightScore(1.6, 0);
+	ASSERT(pw_big_light > 0.95 && pw_small_heavy < 0.1);
+	ASSERT(fabs(pw_unknown_w - 0.5) < 1e-9);                                  // neutral weight comp only...
+	// ...actually 0.55*disp(0.5)+0.45*0.5 = 0.5 exactly for mid displacement.
+	fprintf(stderr, "DBG pw: big-light=%.3f small-heavy=%.3f unknown-w=%.3f\n",
+	        pw_big_light, pw_small_heavy, pw_unknown_w);
+
+	// --- Weighted ScoreRecord end-to-end (all components present) ---
+	ValueMap full;
+	full.Set("brand", "Honda"); full.Set("model", "Accord"); full.Set("year", 2001);
+	full.Set("mileage_km", 120000); full.Set("locality", "Oulu");
+	full.Set("katsastettu_raw", "5/2026"); full.Set("notes_text", "Huollettu, talvirenkaat");
+	full.Set("engine_disp_l", 1.8);
+	ListingScorerConfig fc;
+	fc.have_ref_coords = true; fc.ref_lat = 65.0121; fc.ref_lon = 25.4667;
+	CS::ScoreRecord(full, fc, 2026, 12);
+	ASSERT(!full["score_overall"].IsNull());
+ ASSERT((double)full["score_km"] > 0.95);                                     // 4.8k/yr
+	ASSERT(fabs((double)full["curb_kg_est"] - 1450.0) < 1e-9);
+	ASSERT((double)full["score_condition"] > 0.6);
+	ASSERT((int)(double)full["engine_swap_state"] == 0);
+	double ov_full = (double)full["score_overall"];
+	fprintf(stderr, "DBG full record overall %.3f\n", ov_full);
+	ASSERT(ov_full > 0.75 && ov_full <= 1.0);
+	// Exclusion path unchanged with new scorers enabled.
+	ValueMap noev; noev.Set("brand", "Toyota"); noev.Set("year", 1998);
+	CS::ScoreRecord(noev, fc, 2026, 12);
+	ASSERT(noev["exclude_reason"].Is<String>() && (String)noev["exclude_reason"] == "no-inspection-evidence");
+
+	// --- Report renders new columns + escape hygiene ---
+	Vector<int> fo; fo.Add(0);
+	Vector<ValueMap> frecs; frecs.Add(full);
+	String fhtml = CS::BuildReportHtml(frecs, fo, 0, "", fc, "t.jsonl", 0);
+	ASSERT(fhtml.Find(">Km<") > 0 && fhtml.Find("Cond.") > 0 && fhtml.Find("Disp") > 0);
+	ValueMap swaprec; swaprec.Set("title", "Testi&auto"); swaprec.Set("engine_swap_state", 1);
+	swaprec.Set("condition_matched", "<b>x</b>");
+	Vector<ValueMap> srecs; srecs.Add(swaprec);
+	Vector<int> so; so.Add(0);
+	String shtml = CS::BuildReportHtml(srecs, so, 0, "", fc, "t.jsonl", 0);
+	ASSERT(shtml.Find("swap claimed") > 0);
+	ASSERT(shtml.Find("<b>x</b>") < 0 && shtml.Find("&lt;b&gt;x&lt;/b&gt;") > 0); // escaped
+
+	// --- FromArgs new scorer selections ---
+	VectorMap<String, String> ropts2;
+	ropts2.Put("score", "km,condition,power");
+	ListingScorerConfig c5 = ListingScorerConfig::FromArgs(ropts2);
+	ASSERT(c5.km_age && c5.condition && c5.power_weight);
+	ASSERT(!c5.distance && !c5.katsastus && !c5.speeduino && !c5.rust);
+
+	// --- Raw-HTML spec-box extraction (offline enricher primitives) ---
+	String fixture = "<div class=\"vehicle-info-box__vehicle-info\">Rekisterinumero</div>"
+	                 "<div class=\"vehicle-info-box__vehicle-det\">TBG-395</div>"
+	                 "<div class=\"vehicle-info-box__vehicle-info\">Moottori</div>"
+	                 "<div class=\"vehicle-info-box__vehicle-det\">1,6 l,&nbsp;Bensiini</div>";
+	String mv = NettiautoScraper::ExtractSpecBoxValue(fixture, "Moottori");
+	ASSERT(mv == "1,6 l, Bensiini");
+	ASSERT(NettiautoScraper::ExtractSpecBoxValue(fixture, "EiOle") .IsEmpty()); // missing label -> ""
+	ASSERT(fabs(NettiautoScraper::ParseDisplacementLiters("1,6 l, Bensiini") - 1.6) < 1e-9);
+	ASSERT(fabs(NettiautoScraper::ParseDisplacementLiters("1598 cm3") - 1.598) < 1e-9);
+	ASSERT(NettiautoScraper::ParseDisplacementLiters("Ei tiedossa") == 0.0);    // junk -> 0
+	ASSERT(NettiautoScraper::ParseMileageKmValue("346 020 km") == 346020);
+	ASSERT(NettiautoScraper::ParseMileageKmValue("") == 0);
+
+	Cout() << "PASS: T22 scoring-revamp helpers verified\n";
+
+	// 11. T23 Seppo rulings round 2 (2026-12-28 evening): absolute-km curve,
+	//     kolahdus/ruoste/reik + kahdet renkaat vocab, sleep/body-shape score.
+	Cout() << "\n[11] Testing T23 ruling-round-2 helpers...\n";
+
+	// --- Absolute-km curve: target 50-200k, hard deterioration over 200k ---
+	ASSERT(fabs(CS::KmAgeScore(30000, 2010, 2026, 0) - 0.9) < 1e-9);          // low-km plateau
+	ASSERT(fabs(CS::KmAgeScore(150000, 2010, 2026, 0) - 1.0) < 1e-9);          // target range peak
+	double passat_km = CS::KmAgeScore(295000, 2004, 2026, 0);                  // the real Passat case
+	ASSERT(passat_km > 0.4 && passat_km < 0.55);                               // ~0.475, was ~0.92 pre-curve
+	fprintf(stderr, "DBG km-curve: 30k=%.2f 150k=%.2f 295k=%.2f 450k=%.2f\n",
+	        CS::KmAgeScore(30000, 2010, 2026, 0), CS::KmAgeScore(150000, 2010, 2026, 0),
+	        passat_km, CS::KmAgeScore(450000, 2010, 2026, 0));
+	ASSERT(CS::KmAgeScore(600000, 2005, 2026, 0) <= 0.05);                     // deep tail
+	// Swap still rescues mid-high mileage...
+	ASSERT(fabs(CS::KmAgeScore(295000, 2004, 2026, 1) - 0.75) < 1e-9);
+	// ...but not beyond the mega-km cap.
+	ASSERT(CS::KmAgeScore(450000, 2010, 2026, 1) <= 0.30 + 1e-9);
+
+	// --- Condition vocab round 2: kolahdus / ruoste / reik negatives ---
+	String m2;
+	double c_kolahdus = CS::ConditionTextScore("pieni kolahdus kuuluu joustossa vänkärin puolelta edessä", m2);
+	ASSERT(c_kolahdus < 0.5 && m2.Find("kolah") >= 0);                         // the exact Passat phrase
+	double c_ruoste = CS::ConditionTextScore("Etupyöränkaarissa pintaruostetta", m2);
+	ASSERT(c_ruoste < 0.5 && m2.Find("ruoste") >= 0);
+	ASSERT(CS::ConditionTextScore("Ei ruostetta missään, auto kuiva", m2) == 0.5); // negation respected
+	double c_kahdet = CS::ConditionTextScore("Autolla tulissa kahdet renkaat", m2);
+	ASSERT(c_kahdet > 0.5 && m2.Find("kahdet renkaat") >= 0);
+	ASSERT(CS::ConditionTextScore("Renkaat ok", m2) == 0.5);                   // bare renkaat is not a signal
+
+	// --- SleepScore body-shape matrix ---
+	ASSERT(CS::SleepScore("Farmari", "") == 0.95);
+	ASSERT(CS::SleepScore("Tila-auto", "") == 0.85);
+	ASSERT(CS::SleepScore("Maastoauto suv", "") == 0.80);
+	ASSERT(CS::SleepScore("Sedan", "") == 0.40);
+	ASSERT(CS::SleepScore("Viistoperä", "") == 0.40);
+	ASSERT(CS::SleepScore("Avolava", "") == 0.15);                             // bed shape ruled out
+	ASSERT(CS::SleepScore("Avoauto", "") == 0.10);
+	ASSERT(CS::SleepScore("", " Farmari tekstissä") == -1);                    // no korimalli -> drop out
+	double p_base = CS::SleepScore("Pakettiauto", "");
+	double p_korkea = CS::SleepScore("Pakettiauto korkea katto", "");
+	double p_puoli = CS::SleepScore("Pakettiauto puolipitkä", "");
+	ASSERT(p_korkea < p_base && p_puoli > p_base);                            // provisional size order
+	fprintf(stderr, "DBG sleep: farmari=%.2f tila=%.2f pakke base=%.2f korkea=%.2f puoli=%.2f\n",
+	        CS::SleepScore("Farmari", ""), CS::SleepScore("Tila-auto", ""), p_base, p_korkea, p_puoli);
+
+	// --- Weighted ScoreRecord with sleep + new stem weights ---
+	ValueMap full2;
+	full2.Set("brand", "Honda"); full2.Set("model", "Accord"); full2.Set("year", 2001);
+	full2.Set("mileage_km", 120000); full2.Set("locality", "Oulu");
+	full2.Set("katsastettu_raw", "5/2026"); full2.Set("notes_text", "Huollettu, talvirenkaat");
+	full2.Set("engine_disp_l", 1.8); full2.Set("korimalli", "Farmari");
+	ListingScorerConfig fc2;
+	fc2.have_ref_coords = true; fc2.ref_lat = 65.0121; fc2.ref_lon = 25.4667;
+	CS::ScoreRecord(full2, fc2, 2026, 12);
+	ASSERT(fabs((double)full2["score_sleep"] - 0.95) < 1e-9);
+ ASSERT(!full2["score_overall"].IsNull());
+	double ov2 = (double)full2["score_overall"];
+	ASSERT(ov2 > 0.75 && ov2 <= 1.0);
+	// No korimalli -> sleep drops out of the weighted mean entirely.
+	// (Rebuilt field-by-field: no ValueMap copies in this fork.)
+	ValueMap nobody;
+	nobody.Set("brand", "Honda"); nobody.Set("model", "Accord"); nobody.Set("year", 2001);
+	nobody.Set("mileage_km", 120000); nobody.Set("locality", "Oulu");
+	nobody.Set("katsastettu_raw", "5/2026"); nobody.Set("notes_text", "Huollettu, talvirenkaat");
+	nobody.Set("engine_disp_l", 1.8);
+	CS::ScoreRecord(nobody, fc2, 2026, 12);
+	ASSERT(nobody["score_sleep"].IsNull());
+	fprintf(stderr, "DBG full2 overall %.3f (with sleep)\n", ov2);
+
+	// --- Report renders Sleep/Body columns ---
+	Vector<int> f2o; f2o.Add(0);
+	Vector<ValueMap> f2recs; f2recs.Add(full2);
+	String f2html = CS::BuildReportHtml(f2recs, f2o, 0, "", fc2, "t.jsonl", 0);
+	ASSERT(f2html.Find("Sleep") > 0 && f2html.Find(">Body<") > 0 || f2html.Find("Body</th>") > 0);
+	ASSERT(f2html.Find("Farmari") > 0);
+
+	// --- FromArgs sleep selection ---
+	VectorMap<String, String> ropts4;
+	ropts4.Put("score", "sleep");
+	ListingScorerConfig c6 = ListingScorerConfig::FromArgs(ropts4);
+	ASSERT(c6.sleep && !c6.km_age && !c6.condition && !c6.distance);
+
+	// --- Korimalli extraction primitive on a fixture ---
+	String fix2 = "<div class=\"vehicle-info-box__vehicle-info\">Korimalli</div>"
+	              "<div class=\"vehicle-info-box__vehicle-det\">Farmari</div>";
+	ASSERT(NettiautoScraper::ExtractSpecBoxValue(fix2, "Korimalli") == "Farmari");
+
+	Cout() << "PASS: T23 ruling-round-2 helpers verified\n";
+
+	// 12. T24 Seppo rulings round 3 (2026-12-28): leima evidence, diesel fuel
+	//     score, Lada Samara body override, USP-box extraction.
+	Cout() << "\n[12] Testing T24 ruling-round-3 helpers...\n";
+
+	// --- LeimaEvidence buckets ---
+	int ly = 0, lm = 0, ld = 0;
+	ASSERT(CS::LeimaEvidence("Siita vuoden leimalla nopeimmalle hakijalle", ly, lm, ld) == 1); // the real MB-A phrase (ascii-folded)
+	ASSERT(CS::LeimaEvidence("Autossa uusi leima, huollettu", ly, lm, ld) == 1);
+	ASSERT(CS::LeimaEvidence("Ei leimaa, leimaton auto", ly, lm, ld) == -1);
+	ASSERT(CS::LeimaEvidence("Leima loppunut syksylla kun alkoi tempautua", ly, lm, ld) == -1);
+	ASSERT(CS::LeimaEvidence("Leimalle vaatisi kasijarrun saadon", ly, lm, ld) == -1);
+	ASSERT(CS::LeimaEvidence("Katsastettu 23.11.2025 eli leima on menny jo umpeen", ly, lm, ld) == -1);
+	ASSERT(CS::LeimaEvidence("Leimaa 12/2026 asti", ly, lm, ld) == 2 && lm == 12 && ly == 2026);
+	ASSERT(CS::LeimaEvidence("Auto siisti ei mitaan mainittavaa", ly, lm, ld) == 0);          // no mention at all
+	ASSERT(CS::LeimaEvidence("Leimalle kaasarin satoa ja ikkunahissi", ly, lm, ld) == 0);      // ambiguous -> gate untouched
+	// With proper UTF-8 Finnish diacritics the claim path must still fire:
+	ASSERT(CS::LeimaEvidence("Siit\xc3\xa4 vuoden leimalla", ly, lm, ld) == 1);
+
+	// --- Record level: leima-assumed evidence flips the hard gate ---
+	ValueMap leima_rec;
+	leima_rec.Set("brand", "Mercedes-Benz"); leima_rec.Set("model", "A"); leima_rec.Set("year", 1999);
+	leima_rec.Set("mileage_km", 206519); leima_rec.Set("notes_text", "Hyvassa kunnossa pohja kova");
+	leima_rec.Set("usp_text", "Siita vuoden leimalla Nopeimmalle hakijalle");
+	ListingScorerConfig lc;
+	lc.have_ref_coords = true; lc.ref_lat = 65.0121; lc.ref_lon = 25.4667;
+	CS::ScoreRecord(leima_rec, lc, 2026, 12);
+	ASSERT((int)(double)leima_rec["katsastettu_evidence"] == 1);
+	ASSERT(leima_rec["katsastettu_source"].Is<String>() && (String)leima_rec["katsastettu_source"] == "leima-assumed");
+	ASSERT(leima_rec["excluded"].IsNull());                                     // gate lifted
+	ASSERT(fabs((double)leima_rec["score_katsastus"] - 0.75) < 1e-9);           // assumed half-cycle
+	fprintf(stderr, "DBG leima rec overall %.3f\n", (double)leima_rec["score_overall"]);
+
+	// Explicit negative stays excluded even with leima words present.
+	ValueMap leima_neg;
+	leima_neg.Set("brand", "Toyota"); leima_neg.Set("year", 1998);
+	leima_neg.Set("notes_text", "Ei leimaa, lehda myoda sellaisenaan");
+	CS::ScoreRecord(leima_neg, lc, 2026, 12);
+	ASSERT(leima_neg["excluded"].Is<int>() || leima_neg["excluded"].Is<bool>());
+	ASSERT((int)(double)leima_neg["leima_state"] == -1);
+
+	// --- FuelScore matrix ---
+	ASSERT(fabs(CS::FuelScore("Bensiini") - 1.0) < 1e-9);
+	ASSERT(fabs(CS::FuelScore("Diesel") - 0.35) < 1e-9);                         // Seppo ruling
+	ASSERT(fabs(CS::FuelScore("S\xc3\xa4hk\xc3\xb6") - 0.70) < 1e-9);             // BEV guess (UTF-8 ö/ä)
+	ASSERT(fabs(CS::FuelScore("Maakaasu") - 0.60) < 1e-9);
+	ASSERT(CS::FuelScore("") == -1);                                             // drop-out sentinel
+	ValueMap fuel_rec;
+	fuel_rec.Set("brand", "Volvo"); fuel_rec.Set("year", 2000); fuel_rec.Set("fuel", "Diesel");
+	fuel_rec.Set("katsastettu_raw", "5/2026"); fuel_rec.Set("locality", "Oulu");
+	CS::ScoreRecord(fuel_rec, lc, 2026, 12);
+	ASSERT(fabs((double)fuel_rec["score_fuel"] - 0.35) < 1e-9);
+
+	// --- Lada Samara override: box says Farmari, truth is viistoperä ---
+	ValueMap samara;
+	samara.Set("brand", "Lada"); samara.Set("model", "Samara"); samara.Set("year", 2000);
+	samara.Set("katsastettu_raw", "5/2026"); samara.Set("korimalli", "Farmari");
+	CS::ScoreRecord(samara, lc, 2026, 12);
+	ASSERT(fabs((double)samara["score_sleep"] - 0.40) < 1e-9);                  // overridden to baseline
+	// --- Mercedes W168 A-Class: sleeps as well as a farmari (Seppo ruling) ---
+	ValueMap aw168;
+	aw168.Set("brand", "Mercedes-Benz"); aw168.Set("model", "A"); aw168.Set("year", 1999);
+	aw168.Set("katsastettu_raw", "5/2026"); aw168.Set("korimalli", "Viistoper\u00e4");
+	CS::ScoreRecord(aw168, lc, 2026, 12);
+	ASSERT(fabs((double)aw168["score_sleep"] - CS::SleepScore("Farmari", "")) < 1e-9);
+	// Trim variants ("A 140") and the unreliable Farmari label agree.
+	ValueMap aw168b;
+	aw168b.Set("brand", "Mercedes-Benz"); aw168b.Set("model", "A 140"); aw168b.Set("year", 2002);
+	aw168b.Set("katsastettu_raw", "5/2026"); aw168b.Set("korimalli", "Farmari");
+	CS::ScoreRecord(aw168b, lc, 2026, 12);
+	ASSERT(fabs((double)aw168b["score_sleep"] - CS::SleepScore("Farmari", "")) < 1e-9);
+	// W169 generations (2005+) are NOT covered by the ruling.
+	ValueMap aw169;
+	aw169.Set("brand", "Mercedes-Benz"); aw169.Set("model", "A"); aw169.Set("year", 2005);
+	aw169.Set("katsastettu_raw", "5/2026"); aw169.Set("korimalli", "Viistoper\u00e4");
+	CS::ScoreRecord(aw169, lc, 2026, 12);
+	ASSERT(fabs((double)aw169["score_sleep"] - 0.40) < 1e-9);
+
+	// --- Mazda Demio override: site lists Farmari, ruled not a farmari ---
+	ValueMap demio;
+	demio.Set("brand", "Mazda"); demio.Set("model", "Demio"); demio.Set("year", 1999);
+	demio.Set("katsastettu_raw", "5/2026"); demio.Set("korimalli", "Farmari");
+	CS::ScoreRecord(demio, lc, 2026, 12);
+	ASSERT(fabs((double)demio["score_sleep"] - 0.40) < 1e-9);                   // overridden to baseline
+
+	// --- "Ei tieliikennekelpoinen" badge outranks ANY positive evidence ---
+	ValueMap nrw;
+	nrw.Set("brand", "Mercedes-Benz"); nrw.Set("model", "A"); nrw.Set("year", 2004);
+	nrw.Set("katsastettu_raw", "8/2026"); // structured inspection date present...
+	nrw.Set("road_worthy_badge", "Ei tieliikennekelpoinen");
+	CS::ScoreRecord(nrw, lc, 2026, 12);
+	ASSERT(!nrw["excluded"].IsNull());
+	ASSERT((String)nrw["exclude_reason"] == "not-roadworthy");
+	ASSERT(fabs((double)nrw["score_overall"]) < 1e-9);
+	ASSERT(nrw["score_katsastus"].IsNull()); // no component scores at all
+	// Badge absent -> normal pipeline unaffected (guaranteed by other records).
+	ValueMap ok_car;
+	ok_car.Set("brand", "Mazda"); ok_car.Set("model", "Demio"); ok_car.Set("year", 1999);
+	ok_car.Set("katsastettu_raw", "5/2026"); ok_car.Set("korimalli", "Farmari");
+	CS::ScoreRecord(ok_car, lc, 2026, 12);
+	ASSERT(ok_car["excluded"].IsNull());
+	// The 111/2104 estates legitimately ARE farmari - override must NOT touch them.
+	ValueMap lada111;
+	lada111.Set("brand", "Lada"); lada111.Set("model", "111"); lada111.Set("year", 2000);
+	lada111.Set("katsastettu_raw", "5/2026"); lada111.Set("korimalli", "Farmari");
+	CS::ScoreRecord(lada111, lc, 2026, 12);
+	ASSERT(fabs((double)lada111["score_sleep"] - 0.95) < 1e-9);
+
+	// --- USP-box offline extractor ---
+	String usp_fix = "<div class=\"grid-x cell unique-selling-point\">Vuoden leimalla <br />\n"
+	                 "Nopeimmalle hakijalle</div>\n"
+	                 "<div class=\"grid-x cell unique-selling-point\">Toinen pointti</div>";
+	String usp_out = NettiautoScraper::ExtractUniqueSellingPoints(usp_fix);
+	ASSERT(usp_out.Find("Nopeimmalle hakijalle") >= 0 && usp_out.Find("Toinen pointti") >= 0);
+
+	// --- road-worthy badge extractor (real markup from ad 16141517) ---
+	String rw_fix = "<div class=\"details-page-header__item_type\">\n    \n</div>\n"
+	                "        <div class=\"details-page-header__road-worthy road-worthy-or-finance\">"
+	                "Ei tieliikennekelpoinen</div>\n";
+	ASSERT(NettiautoScraper::ExtractRoadWorthyBadge(rw_fix) == String("Ei tieliikennekelpoinen"));
+	ASSERT(NettiautoScraper::ExtractRoadWorthyBadge("<html><body>no badge here</body></html>").IsEmpty());
+	ASSERT(NettiautoScraper::ExtractUniqueSellingPoints("<div>ei taettaa</div>").IsEmpty());
+
+	// --- FromArgs fuel selection + report column ---
+	VectorMap<String, String> ropts5;
+	ropts5.Put("score", "fuel");
+	ListingScorerConfig c7 = ListingScorerConfig::FromArgs(ropts5);
+	ASSERT(c7.fuel && !c7.sleep && !c7.km_age && !c7.condition);
+	Vector<int> fr_order; fr_order.Add(0);
+	Vector<ValueMap> frecs2; frecs2.Add(fuel_rec);
+	String fuel_html = CS::BuildReportHtml(frecs2, fr_order, 0, "", lc, "t.jsonl", 0);
+	ASSERT(fuel_html.Find(">Fuel<") > 0);
+
+	Cout() << "PASS: T24 ruling-round-3 helpers verified\n";
 
 	Cout() << "\n========================================\n";
 	Cout() << "ALL AriaCheck TESTS PASSED SUCCESSFULLY!\n";

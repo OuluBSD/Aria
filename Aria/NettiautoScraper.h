@@ -74,6 +74,27 @@ public:
 	Value ScrapeDetails(const String& run_dir, int max_ads);
 
 	const String& GetOutputRoot() const { return output_root; }
+
+	// --- offline spec enrichment (no network) -------------------------------
+	// Extract one vehicle-info-box label->value pair from stored ad HTML.
+	static String ExtractSpecBoxValue(const String& html, const String& label);
+	// Concatenate all unique-selling-point highlight boxes (tag-stripped,
+	// whitespace-collapsed). These carry facts absent from notes_text, e.g.
+	// "Siita vuoden leimalla" - verified live against ad 16149688.
+	static String ExtractUniqueSellingPoints(const String& html);
+	// Text of the ad-header road-worthiness badge ("Ei tieliikennekelpoinen";
+	// the div renders ONLY for non-roadworthy declarations - corpus-verified
+	// across 1705 raw ads on 2026-12-28), "" when absent. Seppo ruling:
+	// same effect as missing katsastus evidence -> hard exclusion.
+	static String ExtractRoadWorthyBadge(const String& html);
+	// "1,6 l, Bensiini" -> 1.6 ; "1598 cm3"-style -> liters too. Junk -> 0.
+	static double ParseDisplacementLiters(const String& value);
+	// "346 020 km" / "346\u00a0020 km" -> 346020 ; implausible -> 0.
+	static long ParseMileageKmValue(const String& value);
+	// Backfill engine_disp_l / mileage_km into a run's detail records from the
+	// saved raw/ad-<id>.html originals; writes <run>/details-enriched.jsonl
+	// (input details.jsonl untouched). Returns stats map or {error}.
+	static Value EnrichRun(const String& run_dir);
 };
 
 #endif

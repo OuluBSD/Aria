@@ -974,6 +974,8 @@ struct NettiautoCommand : Command {
 		       << "subcommands:\n"
 		       << "  search   create a search run and collect its result pages\n"
 		       << "  details  visit individual ad pages of a run, extract detail records\n"
+		       << "  enrich   offline: backfill engine_disp_l/mileage_km from stored raw HTML\n"
+		       << "           (writes <run>/details-enriched.jsonl; no browser needed)\n"
 		       << "  status   show the latest (or given) run without touching the browser\n\n"
 		       << "search options (criterion form fields):\n"
 		       << "  --vehicleType CAR|VAN|TRUCK ... --make 79 --model corolla --bodyType SEDAN\n"
@@ -1026,6 +1028,18 @@ struct NettiautoCommand : Command {
 			return;
 		}
 
+		if (sub == "enrich") {
+			AriaNavigator navigator;
+			SiteManager sm;
+			NettiautoScraper scraper(navigator, sm, output_dir);
+			String run = opts.Find("run") >= 0 && !opts.Get("run", "").IsEmpty()
+			           ? opts.Get("run", "") : scraper.GetLatestRun();
+			if (run.IsEmpty()) { Cerr() << "Error: no run found (use --run DIR)\n"; return; }
+			Value res = NettiautoScraper::EnrichRun(run);
+			Cout() << AsJSON(res) << "\n";
+			return;
+		}
+
 		if (sub != "search" && sub != "details") { ShowHelp(); return; }
 
 		AriaNavigator navigator;
@@ -1071,8 +1085,11 @@ struct RateCommand : Command {
 	String GetDescription() const override { return "Score & rank JSONL listings into an HTML report"; }
 	void ShowHelp() const override {
 		Cout() << "usage: AriaCLI rate <file.jsonl> [options]\n\n"
-		       << "scorers (all enabled by default; --score selects):\n"
-		       << "  --score distance,katsastus,speeduino,rust|all\n"
+		       << "scorers (weights in parens; --score selects):\n"
+		       << "  sleep(.25) km(.17) condition(.17) distance(.15)\n"
+		       << "  speeduino(.08) power-weight(.07) katsastus(.07) fuel(.04)\n"
+		       << "  | rust = legacy keyword guesser\n"
+		       << "  --score km,condition,distance,sleep,power,katsastus,speeduino,fuel|all\n"
 		       << "  --ref Oulu | \"65.0121,25.4667\"   reference point (default Oulu)\n"
 		       << "  --radius-km N        distance score decays linearly to 0 (default 600)\n"
 		       << "  --places FILE         JSON {\"name\": [lat, lon], ...} centroid overrides\n"
