@@ -1,0 +1,2 @@
+timestamp,impact,title,currency,forecast,previous,actual,id,source
+2026-12-30T13:30:00Z,High,"Non-Farm Payrolls, final",USD,180K,256K,199K,12346,ForexFactory
