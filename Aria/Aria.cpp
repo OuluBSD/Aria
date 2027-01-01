@@ -149,6 +149,7 @@ void Aria::Run(const Vector<String>& args) {
 		sub.AddArg("profile-path", 0, "Path to custom browser profile", true, "PATH");
 		sub.AddArg("no-profile", 0, "Do not use browser profile", false);
 		sub.AddArg("browser", 0, "Browser to use (default: firefox)", true, "BROWSER");
+		sub.AddArg("display", 0, "X display for visible windows (e.g. :10)", true, "DISPLAY");
 		sub.AddPositional("url", "URL to open", STRING_V, "");
 
 		if (!sub.Parse(rest) || sub.IsArg("help")) { sub.PrintHelp(); return; }
@@ -163,8 +164,12 @@ void Aria::Run(const Vector<String>& args) {
 		bool headless = sub.IsArg("headless");
 		bool use_profile = !sub.IsArg("no-profile");
 		String custom_profile = sub.GetArg("profile-path");
+		String display_spec = sub.GetArg("display");
 		
 		navigator->SetAutoCloseSession(false);
+		if (!display_spec.IsEmpty()) {
+			navigator->SetDisplay(display_spec);
+		}
 		
 		bool reconnected = false;
 		if (use_profile && custom_profile.IsEmpty() && navigator->ConnectToSession(browser)) {
@@ -194,7 +199,7 @@ void Aria::Run(const Vector<String>& args) {
 		CommandLineArguments sub;
 		sub.SetDescription("Manage browser pages.");
 		sub.AddArg("help", 'h', "show this help message and exit", false);
-		sub.AddPositional("{list,new,source,eval,network,info,errors}", "Command to perform");
+		sub.AddPositional("{list,new,source,eval,evalasync,network,info,errors}", "Command to perform");
 		sub.AddPositional("arg", "Command argument", STRING_V, "");
 		
 		if (!sub.Parse(rest) || sub.IsArg("help") || sub.GetPositionalCount() == 0) { sub.PrintHelp(); return; }
@@ -215,6 +220,9 @@ void Aria::Run(const Vector<String>& args) {
 		} else if (p_cmd == "eval") {
 			if (sub.GetPositionalCount() < 2) { Cout() << "Error: eval requires JS code.\n"; return; }
 			Cout() << AsJSON(navigator->Eval(sub.GetPositional(1))) << "\n";
+		} else if (p_cmd == "evalasync") {
+			if (sub.GetPositionalCount() < 2) { Cout() << "Error: evalasync requires JS code.\n"; return; }
+			Cout() << AsJSON(navigator->EvalAsync(sub.GetPositional(1))) << "\n";
 		} else if (p_cmd == "network") {
 			String filter = sub.GetPositionalCount() > 1 ? (String)sub.GetPositional(1) : "";
 			String js = Format(

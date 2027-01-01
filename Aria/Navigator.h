@@ -24,6 +24,7 @@ class AriaNavigator : public BaseNavigator {
 	double throttle_delay;
 	bool randomize_delay;
 	bool auto_close_session = false;
+	String forced_display;   // When set, geckodriver is spawned with DISPLAY=<forced_display>.
 	BaseAIProvider* ai_provider = nullptr;
 	
 	void Throttle();
@@ -41,6 +42,9 @@ public:
 	
 	void SetAIProvider(BaseAIProvider* ai) { ai_provider = ai; }
 	void SetAutoCloseSession(bool close) { auto_close_session = close; }
+	//Route the browser window to a specific X display (e.g. ":10"); takes effect
+	//when Aria itself starts the driver session.
+	void SetDisplay(const String& display) { forced_display = display; }
 	//Whether the recorded session for 'browser_name' was started headless (no visible window).
 	bool SessionIsHeadless(const String& browser_name = "firefox") const;
 	
@@ -55,6 +59,7 @@ public:
 	virtual void NewTab(const String& url = "about:blank") override;
 	virtual void NavigateWithPrompt(const String& prompt) override;
 	
+	Value EvalAsync(const String& script);
 	Element WaitForElement(const String& selector, const String& by = "css selector", int timeout = 10);
 	Vector<String> GetTabsByTag(const String& tag);
 	void TagTab(const Value& identifier, const String& tag);

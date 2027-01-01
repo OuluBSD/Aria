@@ -171,10 +171,18 @@ void AriaNavigator::EnsureDriverRunning(const String& browser_name, bool existin
 	} else {
 		return;
 	}
-	
+
 	String log_file = GetHomeDirFile(".aria/" + exe + ".log");
 #ifdef PLATFORM_POSIX
-	system("nohup " + cmd + " > " + log_file + " 2>&1 &");
+	if (!forced_display.IsEmpty()) {
+		// Spawn the driver with the requested DISPLAY so the browser window lands
+		// on that X screen regardless of who started this process.
+		GetAriaLogger("navigator").Info("Starting " + exe + " with DISPLAY=" + forced_display);
+		String sys_cmd = "DISPLAY='" + forced_display + "' nohup " + cmd + " > " + log_file + " 2>&1 &";
+		system(sys_cmd);
+	} else {
+		system("nohup " + cmd + " > " + log_file + " 2>&1 &");
+	}
 #else
 	// Detach deterministically: PowerShell Start-Process handles the quoting
 	// and returns immediately; stdout/stderr go to separate redirect files.
@@ -258,7 +266,16 @@ void AriaNavigator::StartSession(const String& browser_name, bool headless, bool
 				GetAriaLogger("navigator").Info("Starting without user profile (--no-profile specified).");
 			}
 			if (headless) caps.options.AddArgument("--headless");
-			
+			if (!forced_display.IsEmpty()) {
+				//Tell geckodriver which X screen the browser should open on, and
+				//provide the caller's X authority cookie for remote displays.
+				caps.options.SetEnv("DISPLAY", forced_display);
+				String xauth = GetHomeDirFile(".Xauthority");
+				if (FileExists(xauth))
+					caps.options.SetEnv("XAUTHORITY", xauth);
+				GetAriaLogger("navigator").Info("Requesting DISPLAY=" + forced_display + " for the browser window.");
+			}
+
 			driver = new WebDriver::Web_driver(caps, K_DEFAULT_WEB_DRIVER_URL,
 				auto_close_session ? detail::Resource::IS_OWNER : detail::Resource::IS_OBSERVER);
 			session_id = driver->GetSessionId();
@@ -433,6 +450,28 @@ void AriaNavigator::TagTab(const Value& identifier, const String& tag) {
 Value AriaNavigator::Eval(const String& script) {
 	if (!driver && !ConnectToSession()) throw SessionError("No active session.");
 	return driver->Eval<Value>(script);
+}
+
+Value AriaNavigator::EvalAsync(const String& script) {
+	if (!driver && !ConnectToSession()) throw SessionError("No active session.");
+	// geckodriver/Marionette lacks execute_async; start the async job, stash the
+	// result on window, then poll with sync eval until it resolves.
+	const String starter =
+		String("(window).__aria_async_result = undefined; (window).__aria_async_done = false;"
+		"(async()=>{ try { const r = await ((") + script + String(")); (window).__aria_async_result = JSON.stringify(r === undefined ? null : r); }"
+		"catch(e) { (window).__aria_async_result = JSON.stringify({error:String(e)}); }"
+		"finally { (window).__aria_async_done = true; } })();");
+	driver->Eval<String>(starter);
+	for (int i = 0; i < 60; i++) {
+		Sleep(250);
+		Value done = driver->Eval<Value>("return (window).__aria_async_done === true;");
+		if (done.Is<bool>() && done) break;
+	}
+	Value res = driver->Eval<Value>("return (window).__aria_async_result;");
+	if (res.Is<String>()) {
+		return ParseJSON(AsString(res));
+	}
+	return res;
 }
 
 Element AriaNavigator::FindElement(const By& by) {

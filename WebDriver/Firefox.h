@@ -53,6 +53,10 @@ struct FirefoxOptions : public Moveable<FirefoxOptions> { // copyable
 	void AddArgument(const String& arg) {
 		args.Add(arg);
 	}
+
+	void SetEnv(const String& name, const String& value) {
+		env.Set(name, value);
+	}
 };
 
 struct Firefox : Capabilities { // copyable
